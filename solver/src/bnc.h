@@ -15,8 +15,8 @@ struct BncOptions {
   double wall = -1.0;            // seconds, <= 0: none
   double tol = 1e-6, lam = 0.2, node_tol = 1e-5, root_loose = 1e-4;   // root_loose <= 0 disables
   int max_age = 5, root_max_rounds = 200;
+  double mem_mb = -1.0;          // SCIP masters: limits/memory in MB, <= 0: none (the McCormick tree outgrows a laptop at 75+ sites)
   bool heur = true, root_only = false, verbose = false, sparse = false, lazy_mc = false, unlinked = false;
-  double mip_time = 1800.0;      // mcb-mip: HiGHS time limit per MIP solve
 };
 
 struct BncStats {

@@ -100,27 +100,6 @@ class McbMaster {
   long num_rows() const { return h_.getNumRow(); }
   int n, S, nvar;
 
-  // ---- MIP mode: y integer, HiGHS branch-and-bound on the whole master
-  void make_integer(int threads) {
-    std::vector<HighsInt> idx(n); std::vector<HighsVarType> vt(n, HighsVarType::kInteger);
-    for (int j = 0; j < n; ++j) idx[j] = j;
-    h_.changeColsIntegrality(n, idx.data(), vt.data());
-    h_.setOptionValue("mip_rel_gap", 1e-6); h_.setOptionValue("mip_abs_gap", 1e-6);
-    (void)threads;   // HiGHS' global scheduler is already initialised by the recourse LP objects; the option cannot be changed
-    if (std::getenv("ENDOG_MIP_LOG")) h_.setOptionValue("output_flag", true);
-  }
-  // Returns the model status; obj = objective of the best integer solution (if any), bound = MIP dual bound.
-  HighsModelStatus solve_mip(double& obj, double& bound, std::vector<double>& x, double time_limit) {
-    h_.clearSolver();   // every round is a fresh MIP solve; also drops any stale solution
-    h_.setOptionValue("time_limit", time_limit > 0 ? h_.getRunTime() + time_limit : kHighsInf);
-    h_.run(); HighsModelStatus st = h_.getModelStatus();
-    const HighsInfo& info = h_.getInfo();
-    bound = info.mip_dual_bound;
-    bool feas = info.primal_solution_status == kSolutionStatusFeasible;
-    if (feas) { obj = info.objective_function_value; x = h_.getSolution().col_value; } else { obj = INFINITY; x.clear(); }
-    return st;
-  }
-
  private:
   const Instance& inst_;
   Highs h_;
@@ -265,74 +244,3 @@ BncStats branch_and_cut_mcb(const Instance& inst, const BncOptions& opt, bool no
   return st;
 }
 
-BncStats mcb_mip_loop(const Instance& inst, const BncOptions& opt) {
-  const double t0 = now();
-  const int n = inst.n, S = inst.S, m = inst.m; const double tol = opt.tol;
-  BncStats st; st.name = inst.name; st.n = n; st.m = m; st.S = S; st.endo = inst.endo; st.workers = opt.workers; st.opt = opt;
-  DualSet ds(inst, opt.workers);
-  CutPool pool(S);
-  std::vector<double> ones(n, 1.0), zeros(n, 0.0), Qmin(S), Qmax(S);
-  {
-    std::vector<double> al, be;
-    for (int s = 0; s < S; ++s) { Qmin[s] = ds.duals[0]->Q(s, ones.data(), al, be); pool.add(s, al, be); }
-    for (int s = 0; s < S; ++s) { ds.duals[0]->Q(s, zeros.data(), al, be); pool.add(s, al, be); Qmax[s] = 0.0; for (int k = 0; k < m; ++k) Qmax[s] += inst.pen * inst.ds(s)[k]; }
-  }
-  McbMaster M(inst, Qmin, Qmax);
-  M.add_cuts(pool);
-  auto wall_left = [&] { return opt.wall > 0 ? opt.wall - (now() - t0) : -1.0; };
-  auto wall_hit = [&] { return opt.wall > 0 && now() - t0 > opt.wall; };
-  // S recourse LPs at y against theta; fills Qv; returns the number of new pool vertices
-  auto separate = [&](const std::vector<double>& x, std::vector<double>& Qv) {
-    std::vector<std::vector<DualVertex>> found(S); Qv.assign(S, 0.0);
-    for_each_scenario(S, ds, [&](int s, RecourseDual& dual) {
-      std::vector<double> al, be; Qv[s] = dual.Q(s, x.data(), al, be);
-      if (Qv[s] > x[n + s] + 1e-7) found[s].push_back({al, be});
-    });
-    long added = 0;
-    for (int s = 0; s < S; ++s) for (auto& v : found[s]) added += pool.add(s, v.alpha, v.beta);
-    st.sep_lps += S;
-    return added;
-  };
-  double obj = 0.0; std::vector<double> x, Qv;
-  // ---- root: the same converged LP relaxation as MC-B (Table 1), its pool seeds the MIP
-  int root_iters = 0;
-  for (root_iters = 1; root_iters <= opt.root_max_rounds; ++root_iters) {
-    double t1 = now(); HighsModelStatus hs = M.solve(obj, x, wall_left()); st.lp_time += now() - t1; ++st.lps;
-    if (hs != HighsModelStatus::kOptimal) throw LPTimeout("mcb-mip root LP: not optimal");
-    t1 = now(); long added = separate(x, Qv); st.sep_time += now() - t1;
-    if (added == 0) break;
-    M.add_cuts(pool);
-    if (wall_hit()) break;
-  }
-  st.root_value = obj; st.root_iters = root_iters; st.root_time = now() - t0; st.root_cuts = (long)pool.total();
-  if (opt.verbose) std::printf("  [mcb-mip] root LP %.6f after %d rounds, %zu cuts, %.0fs\n", obj, root_iters, pool.total(), now() - t0);
-  // ---- MIP rounds
-  M.make_integer(opt.workers);
-  double UB = INFINITY, LB = obj; std::vector<double> inc; bool proven = false;
-  for (;;) {
-    if (wall_hit()) break;
-    double limit = opt.mip_time; if (opt.wall > 0) limit = std::min(limit, wall_left());
-    double mobj, bound; double t1 = now();
-    HighsModelStatus hs = M.solve_mip(mobj, bound, x, limit);
-    st.lp_time += now() - t1; ++st.lps; ++st.nodes;
-    st.max_rows = std::max(st.max_rows, M.num_rows());
-    if (hs == HighsModelStatus::kInfeasible) { if (opt.verbose) std::printf("  [mcb-mip] MIP infeasible\n"); break; }
-    bool optimal = hs == HighsModelStatus::kOptimal;
-    if (std::isfinite(bound)) LB = std::max(LB, bound);   // the master is a relaxation: its dual bound is a global lower bound
-    if (x.empty()) { if (opt.verbose) std::printf("  [mcb-mip] round %ld: no integer solution within the MIP time limit (bound %.6f) %.0fs\n", st.nodes, bound, now() - t0); if (wall_hit()) break; else continue; }
-    std::vector<double> yb(n); for (int j = 0; j < n; ++j) { yb[j] = std::nearbyint(x[j]); x[j] = yb[j]; }
-    t1 = now(); long added = separate(x, Qv); st.sep_time += now() - t1;
-    double F = 0.0; for (int j = 0; j < n; ++j) F += inst.f[j] * yb[j];
-    for (int s = 0; s < S; ++s) F += inst.p(s, yb.data()) * Qv[s];
-    if (F < UB) { UB = F; inc = yb; }
-    if (opt.verbose) std::printf("  [mcb-mip] round %ld: mip %.6f (%s, bound %.6f) F %.6f best %.6f lb %.6f cuts +%ld rows %ld %.0fs\n",
-                                 st.nodes, mobj, optimal ? "optimal" : "time limit", bound, F, UB, LB, added, M.num_rows(), now() - t0);
-    if (UB - LB <= tol * std::max(1.0, std::fabs(UB))) { proven = true; LB = UB; break; }
-    if (added == 0 && optimal) { proven = true; LB = UB; break; }
-    if (added) M.add_cuts(pool);
-  }
-  st.OPT = UB; st.lb = LB; st.y = inc; st.proven = proven;
-  st.n_open = inc.empty() ? -1 : (int)std::count(inc.begin(), inc.end(), 1.0);
-  st.total_time = now() - t0; st.cuts = (long)pool.total(); st.rows = M.num_rows(); st.vars = M.nvar;
-  return st;
-}

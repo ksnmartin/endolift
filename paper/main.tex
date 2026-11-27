@@ -1,5 +1,6 @@
 \documentclass[11pt]{article}
 \usepackage[a4paper,margin=1in]{geometry}
+\usepackage{graphicx}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs}
 \usepackage{microtype}
@@ -29,21 +30,32 @@ Linked Lifted Cuts and a Scenario-Decomposed Branch-and-Cut}
 \begin{abstract}
 We study two-stage facility location in which the probability of each demand scenario is an affine function of the
 opening decisions, so that the objective $f\T y + \sum_s p_s(y)\,Q_s(y)$ is bilinear in the binary first stage $y$ and the
-recourse values $Q_s(y)$. The standard treatment linearizes the products $y_j\theta_s$ by McCormick envelopes over
-global bounds on $\theta_s$; on our instances its LP relaxation has a root gap of 6--10\%. We propose a
-\emph{linked lifted-cut master}: the posiform of $p_s(y)$ splits each product into factors $y_jQ_s(y)$ and
-$(1-y_j)Q_s(y)$, each factor is the value of the recourse LP at a scaled right-hand side, and every vertex of the
-shared recourse dual polyhedron therefore yields a cut that is linear in $(y, Y)$ with $Y = yy\T$ lifted. Linking rows
-tie the factor epigraphs of one scenario together. The relaxation is exact on binary points and has root gaps of
-0.07--0.43\% on the same instances. Because the linked LP is dual block-angular with closed-form scenario blocks, its
-value is computed by a stabilized multicut cutting-plane master over $(y,Y,\theta)$ whose cuts are valid at every node
-of a branch-and-bound tree. The resulting branch-and-cut proves optimality on all 25 test instances with 25 to 50
-sites and 20 scenarios, in 4 s to 12 min, while a McCormick branch-and-cut sharing the same tree code leaves seven of
-fifteen unproven after two to four hours and, with node-local recourse bounds, still leaves six of 25 unproven and
-needs three to four hundred times more nodes; a full MIP solver closes the McCormick gap faster than that tree but
-is still $1.6$--$13\times$ slower than the decomposed solver. A node-parallel MPI version of the
-solver reaches $1.6$--$3.3\times$ on seven workers, and a sparse-influence variant of the lifting proves instances
-with 500 sites in under four minutes.
+recourse values $Q_s(y)$. The standard exact treatment introduces $\theta_s\ge Q_s(y)$ by Benders cuts and
+linearizes the products $y_j\theta_s$ by McCormick envelopes over global bounds on $\theta_s$; the relaxation is
+weak for the usual reason, and on our instances its root gap is 6--10\%. We study the natural stronger relaxation:
+the level-1 reformulation--linearization of the Benders cuts, applied on the dual side of the recourse. The posiform
+of $p_s(y)$ splits each product into factors $y_jQ_s(y)$ and $(1-y_j)Q_s(y)$, each factor is the value of the same
+recourse LP at a scaled right-hand side, and every vertex of the shared recourse dual polyhedron yields a cut that is
+linear in $(y,Y)$ with $Y = yy\T$ lifted; linking rows tie the factor epigraphs of a scenario together. The
+relaxation is exact on binary points, dominates the McCormick relaxation, and has root gaps of 0.07--0.43\% on the
+same instances. Its contribution to the paper is not the lifting, which is standard, but what the structure of the
+problem makes of it: the lifted LP is dual block-angular with closed-form scenario blocks, so the node bound of a
+branch-and-bound tree is a small stabilized cutting-plane master whose cuts are valid at every node of the tree, and
+the growth of the cut pool never enters the LP that is solved. The computational question is whether this pays
+for its size. Against the McCormick model inside SCIP with the Benders cuts as lazy constraints, the standard exact
+method, the decomposed branch-and-cut proves all 25 test instances with 25 to 50 sites and 20 scenarios in 4 s to
+12 min. SCIP is as fast or faster up to 35 sites, where its trees hold thousands of nodes; from 40 sites its trees
+grow to $10^5$--$10^6$ nodes, its times to hours, one 50-site instance stays unproven after four hours, and the
+decomposed solver is faster by factors of 5--20 or more on the instances where the two differ. At 75 and 100 sites
+the decomposed solver proves four of six instances in 38 minutes to 2.8 hours and bounds the other two to 0.03--0.06\%
+in four, where SCIP's McCormick tree reaches a million nodes and a gap above 1\%. Inside SCIP itself the
+lifted relaxation cuts the tree to tens or hundreds of nodes but its monolithic LP is 3--19$\times$ slower than the
+decomposition; the McCormick model in the same tree code, with static or node-local recourse bounds, needs two to
+three orders of magnitude more nodes. The advantage is confined to that regime: with vacuous linking rows, many
+customers, or weak or sparse influence the McCormick gap closes and SCIP on the McCormick model is as fast or faster.
+A node-parallel MPI version reaches $1.6$--$3.3\times$ on seven workers, and a sparse-influence variant of the lifting
+proves instances with 500 sites in under four minutes, where SCIP on the nearly tight McCormick model needs under a
+minute.
 \end{abstract}
 
 \section{Introduction}
@@ -57,26 +69,66 @@ $\sum_s p_s(y) Q_s(y)$ is a sum of products of a function of $y$ and a function 
 not inherited by the product.
 
 The published computational approaches either hand the bilinear objective to a global solver \cite{hellemo} or
-linearize the products $y_j\theta_s$ of a binary and a bounded continuous variable with McCormick envelopes, which
-are exact at binary points \cite{basciftci}. The McCormick relaxation is, however, weak: between a binary point and
-the next, the product may sit anywhere in a box whose width is the whole range of the recourse value. The
-branch-and-bound tree then has to do what the relaxation does not.
+introduce $\theta_s\ge Q_s(y)$ by Benders cuts and linearize the products $y_j\theta_s$ of a binary and a bounded
+continuous variable with McCormick envelopes \cite{mccormick}, which are exact at binary points \cite{basciftci}.
+The resulting MILP is solved by a branch-and-cut in which the Benders cuts are lazy constraints. The weakness of a
+McCormick relaxation built on global variable bounds is well known: between one binary point and the next, the
+product may sit anywhere in a box whose width is the whole range of the recourse value, and the tree has to do what
+the relaxation does not.
 
-This paper makes three contributions.
+The remedy for a weak binary-times-continuous linearization is equally well known: multiply the constraints that
+bound the continuous variable by $y_j$ and by $1-y_j$ and linearize the products, the level-1
+reformulation--linearization technique (RLT) of Adams and Sherali \cite{adams-sherali,sherali-adams}. This paper
+applies it to the Benders cuts of $Q_s(y)$, that is, on the \emph{dual} side of the recourse, and asks the
+computational question: does the stronger relaxation pay for its size inside a branch-and-cut? Three facts about the
+problem make the answer less obvious than it looks, and they are the content of the paper.
 \begin{enumerate}[nosep]
-\item A \emph{linked lifted-cut} LP relaxation of the problem that is exact on binary points and whose root gap is
-      one to two orders of magnitude smaller than the McCormick relaxation on the same instances
-      (Section~\ref{sec:linked}).
-\item A \emph{scenario decomposition} of that LP in which every scenario block has a closed-form value and
-      subgradient, so the node bound of a branch-and-bound tree is a small stabilized cutting-plane master whose
-      cuts remain valid throughout the tree (Section~\ref{sec:decomp}).
-\item A branch-and-cut built on it, with a computational study against the McCormick master in the same tree code,
-      with static and with node-local bounds, and inside a full MIP solver; an ablation of the linking rows;
-      sensitivity in the number of scenarios, the strength of the endogeneity and the number of customers, and a
-      $b_s = 0$ variant on which the linking rows are vacuous; a C++ implementation; a
-      node-parallel MPI version; and a sparse-influence variant of the lifting that reaches 500 sites
-      (Sections~\ref{sec:bnc}--\ref{sec:scaling}).
+\item On the dual side, the lifted model needs no copy of the recourse. The recourse dual polyhedron does not
+      depend on $y$ and the recourse value is positively homogeneous, so each lifted product $y_jQ_s(y)$ is the
+      recourse LP at a scaled right-hand side, and one pool of dual vertices generates every lifted cut of every
+      scenario. The resulting \emph{linked lifted-cut} relaxation is exact at binary points and provably dominates
+      the McCormick relaxation; the linking rows, which are the identity $y_jQ_s + (1-y_j)Q_s = Q_s$, tighten each
+      scenario by an amount we give in closed form (Section~\ref{sec:linked}).
+\item The lifted LP is dual block-angular with closed-form scenario blocks, so its value at a node of the tree is
+      computed by a small stabilized cutting-plane master over $(y,Y)$ whose cuts are valid at every node, and the
+      growing cut pool never enters the LP that is solved (Section~\ref{sec:decomp}).
+\item The computational study compares the two relaxations in the same off-the-shelf solver, SCIP with the cuts
+      as lazy constraints, and in the same hand-written tree; it measures the contribution of the linking rows,
+      the sensitivity to the number of scenarios, the endogeneity and the number of customers, and the
+      regimes where the method stops paying; and it reports a node-parallel MPI version and a sparse-influence
+      variant that reaches 500 sites (Sections~\ref{sec:results}--\ref{sec:scaling}).
 \end{enumerate}
+Section~\ref{sec:related} places the problem in the literature, Sections~\ref{sec:problem}--\ref{sec:mcc} fix the
+notation and the McCormick baseline, and Section~\ref{sec:bnc} describes the branch-and-cut; implementation
+details are collected in Appendix~\ref{app:impl}.
+
+\section{Related work}\label{sec:related}
+
+Dupa\v{c}ov\'a's classification separates exogenous from endogenous uncertainty and, within the latter, the case of a
+fixed scenario set with decision-dependent weights; she notes that convexity in the decision is lost and points to
+enumeration and branch-and-bound \cite{dupacova}. Hellemo, Barton and Tomasgard formulate exactly the scenario-weight
+model studied here with linear-scaling and convex-combination forms of $p_s(y)$ and solve the bilinear programs with a
+global solver \cite{hellemo}. Ahmed casts discrete first-stage problems with decision-dependent uncertainty as 0--1
+hyperbolic programs \cite{ahmed}. Basciftci, Ahmed and Shen linearize binary-times-bounded-continuous products with
+the McCormick set \cite{mccormick} and note its exactness on binary points \cite{basciftci}; that is the baseline
+\textsc{MC-B} of Section~\ref{sec:mcc}. Pantuso's facility-location model with combinatorially many
+decision-dependent distributions enumerates distribution patterns and linearizes an indicator times the second-stage
+cost \cite{fl2025}, and Pantuso and Hewitt's L-shaped method for decision-dependent uncertainty uses McCormick
+envelopes for a distribution-independent LP bound \cite{pantuso}. In terms of scale, the exact methods above report
+at most 10 candidate sites in a monolithic McCormick MILP \cite{basciftci} and, for the pattern-enumeration model,
+20--25 candidate sites with 10--15 zones that select the distribution ($2^{10}$--$2^{15}$ patterns) in minutes to
+two hours, with 17 zones solved partly and 20 not at all in ten hours \cite{fl2025}. The models differ from ours,
+so Section~\ref{sec:results} is a comparison of scale and structure, not of methods on common instances: there every
+one of 25--50 sites influences the probabilities, and the sparse 500-site instances have about ten influencing sites.
+
+The relaxation of Section~\ref{sec:linked} is the level-1 reformulation--linearization of Adams and Sherali
+\cite{adams-sherali,sherali-adams} applied to the Benders cuts of the recourse; Remark~\ref{rem:cond} connects the
+points at which its cuts are separated to the lift-and-project of Balas, Ceria and Cornu\'ejols \cite{balas}. The
+decomposition of Section~\ref{sec:decomp} is a multicut Benders scheme \cite{benders} in the sense of the survey of
+Rahmaniani et al.\ \cite{rahmaniani}, with the in-out stabilization of Ben-Ameur and Neto \cite{benameur}; its
+distinguishing feature is that the subproblems are closed-form expressions rather than LPs. The baselines of
+Section~\ref{sec:results} follow the standard branch-and-Benders-cut practice of adding the cuts as lazy
+constraints inside a MIP solver, here SCIP \cite{scip}.
 
 \section{Problem}\label{sec:problem}
 
@@ -145,7 +197,7 @@ $d_{sk}\sim U(1.5,4.5)$ scaled by a factor rising from $0.5$ to $1.6$ across sce
 $1.8\times$ the mean total demand, $\pen = 10$, and fixed costs calibrated as the recourse saving of each site at the
 mean demand times $U(0.6,1.6)$, so that opening a strict subset is optimal. In the ``strong'' endogeneity used
 throughout, the low-demand half of the scenarios carries the probability mass at $y = 0$ and each opened site moves a
-share of up to 90\% of that mass to the high-demand scenarios: facilities attract demand. Three seeds per size.
+share of up to 90\% of that mass to the high-demand scenarios: facilities attract demand. Five seeds per size; the root-gap table and the linked master in SCIP use seeds 1--3.
 
 \section{The McCormick master and why it is weak}\label{sec:mcc}
 
@@ -163,7 +215,7 @@ call it \textsc{MC-B}. The only valid bounds available before solving are $Q_s^{
 $Q_s$ is nonincreasing in $y$ ($\beta\ge0$ in \eqref{eq:dual}). At a fractional $y$ the envelope lets $z_{sj}$ sit anywhere
 in a box of width $Q_s^{\max}-Q_s^{\min}$, the full range of the recourse, and the LP picks the cheapest corner.
 Nothing in \eqref{eq:mcc} connects the value of $\theta_s$ at a point to the value of the product at that point. On
-our instances the root gap of \textsc{MC-B} is 6.1--9.7\% (Table~\ref{tab:main}).
+our instances the root gap of \textsc{MC-B} is 6.1--9.7\% (Table~\ref{tab:root}).
 
 \section{The linked lifted-cut master}\label{sec:linked}
 
@@ -184,10 +236,15 @@ y_j\,Q_s(y) = Q\big(y_j d_s,\ \capa\circ Y_j\big),\qquad (1-y_j)\,Q_s(y) = Q\big
 Both are values of the same dual polyhedron $\D$ at a different right-hand side. Hence every vertex $(\alpha,\beta)$
 of $\D$, with $g := \beta\circ\capa$, yields cuts that are \emph{linear in $(y,Y)$}:
 \begin{align}
-e^0_s &\ge \alpha\T d_s - g\T y, \label{eq:cut0}\\
-e^+_{sj} &\ge \alpha\T d_s\, y_j - g\T Y_j, \label{eq:cutp}\\
-e^-_{sj} &\ge \alpha\T d_s\,(1-y_j) - g\T(y - Y_j). \label{eq:cutm}
+\theta_s &\ge \alpha\T d_s - g\T y, \label{eq:cut0}\\
+z_{sj} &\ge \alpha\T d_s\, y_j - g\T Y_j, \label{eq:cutp}\\
+\bar z_{sj} &\ge \alpha\T d_s\,(1-y_j) - g\T(y - Y_j). \label{eq:cutm}
 \end{align}
+Here $\theta_s$ is the epigraph variable of $Q_s(y)$ exactly as in Section~\ref{sec:mcc}, $z_{sj}$ that of
+$y_jQ_s(y)$, the same quantity the McCormick variable $z_{sj}$ of \eqref{eq:mcc} stands for, and $\bar z_{sj}$ that of
+$(1-y_j)Q_s(y)$; the two models differ only in how they bound these variables. Cut \eqref{eq:cut0} is the Benders
+cut; \eqref{eq:cutp} and \eqref{eq:cutm} are the Benders cut multiplied by $y_j$ and by $1-y_j$ with the products
+$y_jy_l$ replaced by $Y_{jl}$, which is the level-1 RLT step \cite{adams-sherali} applied to the cut.
 \begin{remark}[conditional configurations]\label{rem:cond}
 At a master point $(\hat y,\hat Y)$ with $0<\hat y_j<1$, homogeneity gives
 $Q(\hat y_j d_s, \capa\circ\hat Y_j) = \hat y_j\,Q_s(\hat Y_j/\hat y_j)$ and
@@ -206,22 +263,22 @@ of validity (adding it to every list is sound and was not needed).
 
 \paragraph{Linking.} For every $j$, $y_jQ_s(y) + (1-y_j)Q_s(y) = Q_s(y)$. The master carries this as the rows
 \begin{equation}\label{eq:link}
-e^0_s = e^+_{sj} + e^-_{sj}\qquad \forall s,\ \forall j.
+\theta_s = z_{sj} + \bar z_{sj}\qquad \forall s,\ \forall j.
 \end{equation}
 Without them each factor epigraph is bounded only by its own cuts and the three epigraphs of a scenario can sit at
 inconsistent levels; with them the relaxation tightens substantially (we call the model without \eqref{eq:link}
 \emph{unlinked}; Section~\ref{sec:results} reports its root gap as an ablation). Proposition~\ref{prop:block} below
 makes precise how much they tighten: the effect of the linking rows on the value of scenario $s$ is
-$\bpos_s$ times the amount by which they lift $e^0_s$, so a scenario with $\bpos_s = 0$ gains nothing from them.
+$\bpos_s$ times the amount by which they lift $\theta_s$, so a scenario with $\bpos_s = 0$ gains nothing from them.
 
 \paragraph{The master LP.} With pair variables $Y_{jl} = Y_{lj}$, $j<l$, and $Y_{jj} := y_j$, the linked lifted-cut
 master \textsc{C2L} is
 \begin{equation}\label{eq:c2l}
 \begin{aligned}
-\min\ & f\T y + \sum_s \Big[\bpos_s\, e^0_s + \sum_{a_{sj}>0} a_{sj}\,e^+_{sj} + \sum_{a_{sj}<0}|a_{sj}|\,e^-_{sj}\Big]\\
+\min\ & f\T y + \sum_s \Big[\bpos_s\, \theta_s + \sum_{a_{sj}>0} a_{sj}\,z_{sj} + \sum_{a_{sj}<0}|a_{sj}|\,\bar z_{sj}\Big]\\
 \text{s.t.}\ & Y_{jl}\le y_j,\quad Y_{jl}\le y_l,\quad Y_{jl}\ge y_j+y_l-1,\quad Y_{jl}\ge 0 \qquad (j<l),\\
 & \text{\eqref{eq:cut0}--\eqref{eq:cutm} for every vertex in the pool},\quad \eqref{eq:link},\quad
-y\in[0,1]^n,\ e\ge 0 .
+y\in[0,1]^n,\ \theta, z, \bar z\ge 0 .
 \end{aligned}
 \end{equation}
 
@@ -231,25 +288,26 @@ $s$, a vertex optimal in \eqref{eq:dual} at $\hat y$.
 \end{proposition}
 \begin{proof}
 Validity: fix $y\in[0,1]^n$ and set $Y_{jl} = y_jy_l$, which satisfies the McCormick rows for every $y$ in the
-box. Set $e^0_s = Q_s(y)$, $e^+_{sj} = y_jQ_s(y)$ and $e^-_{sj} = (1-y_j)Q_s(y)$. By positive homogeneity,
+box. Set $\theta_s = Q_s(y)$, $z_{sj} = y_jQ_s(y)$ and $\bar z_{sj} = (1-y_j)Q_s(y)$. By positive homogeneity,
 $y_jQ_s(y) = Q(y_jd_s,\ y_j\,\capa\circ y) = Q(y_jd_s,\ \capa\circ Y_j)$ and likewise for $(1-y_j)Q_s(y)$, so each of
 \eqref{eq:cut0}--\eqref{eq:cutm} is the Benders cut of the corresponding LP at its own optimum and holds; the
 linking rows \eqref{eq:link} hold with equality. The objective at this point is $F(y)$ by \eqref{eq:posiform} (which
 is an identity for every $y\in[0,1]^n$, not only binary ones, because $\sum_j\min(a_{sj},0)$ and the two sums
 recombine to $b_s + a_s\T y$). Hence $v(y)\le F(y)$. Exactness: at $\hat y$ with the optimal vertex $(\alpha^*,\beta^*)$ in the pool,
-cut \eqref{eq:cut0} forces $e^0_s\ge Q_s(\hat y)$. If $\hat y_j = 1$ then $Y_j = \hat y$ and \eqref{eq:cutp} at
-$(\alpha^*,\beta^*)$ forces $e^+_{sj}\ge Q_s(\hat y)$; if $\hat y_j = 0$ then $\hat y - Y_j = \hat y$ and
-\eqref{eq:cutm} forces $e^-_{sj}\ge Q_s(\hat y)$. These lower bounds are attainable together with
+cut \eqref{eq:cut0} forces $\theta_s\ge Q_s(\hat y)$. If $\hat y_j = 1$ then $Y_j = \hat y$ and \eqref{eq:cutp} at
+$(\alpha^*,\beta^*)$ forces $z_{sj}\ge Q_s(\hat y)$; if $\hat y_j = 0$ then $\hat y - Y_j = \hat y$ and
+\eqref{eq:cutm} forces $\bar z_{sj}\ge Q_s(\hat y)$. These lower bounds are attainable together with
 \eqref{eq:link} (set the other factor of each pair to zero), every objective coefficient is nonnegative, so the
 minimum is attained at them and equals $F(\hat y)$ by \eqref{eq:posiform}.
 \end{proof}
 
-\begin{remark}
-\eqref{eq:cutp}--\eqref{eq:cutm} are what one obtains by multiplying the dual constraint system by $y_j$ and
-$(1-y_j)$ and linearizing, i.e.\ the mixed-binary reformulation--linearization of Adams and Sherali
-\cite{adams-sherali} applied on the \emph{dual} side of the recourse. The dual side matters: the polyhedron $\D$ is
-shared, so the lifted model is generated by cuts from one pool instead of carrying $S(1+2n)$ copies of the primal
-recourse, and, as the next section shows, its scenario blocks have closed-form values.
+\begin{remark}[what is and is not new here]
+Applying RLT to the primal recourse would multiply the constraints of \eqref{eq:Q} by $y_j$ and $1-y_j$ and carry
+$S(1+2n)$ lifted copies of the transportation LP. Applying it on the \emph{dual} side, to the Benders cuts, is the
+same relaxation generated differently: the polyhedron $\D$ is shared, so one pool of dual vertices generates every
+lifted cut of every scenario, the cuts are separated by recourse LPs at scaled right-hand sides, and, as the next
+section shows, the scenario blocks have closed-form values. The relaxation is standard; the generation is what the
+problem structure adds.
 \end{remark}
 
 \paragraph{Dominance over the McCormick master.} Let \textsc{C2R} denote \eqref{eq:c2l} without the linking rows
@@ -266,8 +324,8 @@ and the same chain holds for the LP relaxations (minima over $y\in[0,1]^n$).
 \end{proposition}
 \begin{proof}
 The last inequality is Proposition~\ref{prop:exact}; the middle one holds because \textsc{C2L} adds constraints
-to \textsc{C2R}. For the first, fix $y$ and let $(Y,e)$ be optimal for \textsc{C2R} at $y$; by
-Proposition~\ref{prop:block} without the linking step, $e^0_s = L_0$, $e^+_{sj} = L^+_j$, $e^-_{sj} = L^-_j$ with the
+to \textsc{C2R}. For the first, fix $y$ and let $(Y,\theta,z,\bar z)$ be optimal for \textsc{C2R} at $y$; by
+Proposition~\ref{prop:block} without the linking step, $\theta_s = L_0$, $z_{sj} = L^+_j$, $\bar z_{sj} = L^-_j$ with the
 levels \eqref{eq:levels} at $(y,Y)$. Let $(\alpha^1,\beta^1)$ be the vertex optimal at $\mathbf 1$, so
 $\ad^{\,1} - g^{1\top}\mathbf 1 = Q_s^{\min}$. Define a point of \textsc{MC-B}: $\theta_s = L_0$, and for each
 $j$ with $a_{sj}>0$, $z_{sj} = \max\{Q_s^{\min}y_j,\ \theta_s - Q_s^{\max}(1-y_j)\}$; for $a_{sj}<0$,
@@ -305,23 +363,23 @@ $1.7$--$6\times$.
 
 \paragraph{Sparse influence.} Let $\mathcal I = \{j : a_{sj}\ne 0 \text{ for some } s\}$ be the influencing sites.
 A factor $y_jQ_s(y)$ or $(1-y_j)Q_s(y)$ with $j\notin\mathcal I$ has zero weight in the objective of \eqref{eq:c2l}
-and enters only through its linking row \eqref{eq:link}, which raises $e^0_s$ to at least $e^+_{sj}+e^-_{sj}$. The
+and enters only through its linking row \eqref{eq:link}, which raises $\theta_s$ to at least $z_{sj}+\bar z_{sj}$. The
 \emph{sparse} master drops the factors of $j\notin\mathcal I$ altogether: cuts \eqref{eq:cutp}--\eqref{eq:cutm} and
 rows \eqref{eq:link} are kept for $j\in\mathcal I$ only. It is a relaxation of \eqref{eq:c2l}, hence valid, and
-Proposition~\ref{prop:exact} still holds because its exactness argument uses the $e^0$ cuts and the factors of
+Proposition~\ref{prop:exact} still holds because its exactness argument uses the $\theta$ cuts and the factors of
 influencing sites only. Its pair columns are $\{(j,l): j\in\mathcal I \text{ or } l\in\mathcal I\}$, that is
 $|\mathcal I|\,n - |\mathcal I|(|\mathcal I|+1)/2$ instead of $n(n-1)/2$, and the scenario blocks of
 Section~\ref{sec:decomp} evaluate only the rows $Y_j$, $j\in\mathcal I$, of the lifted matrix. When every site
 influences demand the two masters coincide.
 
 On our instances the root gap of \eqref{eq:c2l} is 0.07--0.43\% against 6.1--9.7\% for \textsc{MC-B}
-(Table~\ref{tab:main}). The price is size: $n(n-1)/2$ pair columns and cut rows that are dense over them (about
+(Table~\ref{tab:root}). The price is size: $n(n-1)/2$ pair columns and cut rows that are dense over them (about
 720 nonzeros per row at $n = 50$). Re-solving the monolithic LP at every node is already slow at 35--40 sites;
 the decomposition removes that cost.
 
 \section{Scenario decomposition of the linked master}\label{sec:decomp}
 
-Fix the coupling variables $(y,Y)$. Scenario $s$ owns the private variables $(e^0_s, e^+_s, e^-_s)$, its cuts and
+Fix the coupling variables $(y,Y)$. Scenario $s$ owns the private variables $(\theta_s, z_s, \bar z_s)$, its cuts and
 its linking rows, and nothing else, so \eqref{eq:c2l} is dual block-angular. With a pool of $K$ vertices for scenario
 $s$, write $\ad_k = \alpha_k\T d_s$ and $g_k = \beta_k\circ\capa$. The tightest epigraph levels are
 \begin{equation}\label{eq:levels}
@@ -337,140 +395,114 @@ kept in every list, so each level is attained by a vertex of the pool.
 \begin{proposition}[closed-form block]\label{prop:block}
 For fixed $(y,Y)$ the value of the block of scenario $s$ in \eqref{eq:c2l} is
 \begin{equation}\label{eq:phi}
-\varphi_s(y,Y) = \bpos_s\, e^{0*}_s + \sum_{a_{sj}>0} a_{sj}\,L^+_j + \sum_{a_{sj}<0}|a_{sj}|\,L^-_j,\qquad
-e^{0*}_s = \max\Big(L_0,\ \max_j\, L^+_j + L^-_j\Big).
+\varphi_s(y,Y) = \bpos_s\, \theta^*_s + \sum_{a_{sj}>0} a_{sj}\,L^+_j + \sum_{a_{sj}<0}|a_{sj}|\,L^-_j,\qquad
+\theta^*_s = \max\Big(L_0,\ \max_j\, L^+_j + L^-_j\Big).
 \end{equation}
 \end{proposition}
 \begin{proof}
 All objective coefficients of the block are nonnegative, so each variable is pushed to its lower bound subject to
-\eqref{eq:link}. Row $j$ of \eqref{eq:link} is feasible with $e^+_{sj}\ge L^+_j$, $e^-_{sj}\ge L^-_j$ iff
-$e^0_s\ge L^+_j + L^-_j$, which gives $e^{0*}_s$. Given $e^0_s = e^{0*}_s$: if $a_{sj}>0$ set $e^+_{sj} = L^+_j$ and
-$e^-_{sj} = e^{0*}_s - L^+_j \ge L^-_j$, which costs $a_{sj}L^+_j$ and is the least possible; if $a_{sj}<0$ the
+\eqref{eq:link}. Row $j$ of \eqref{eq:link} is feasible with $z_{sj}\ge L^+_j$, $\bar z_{sj}\ge L^-_j$ iff
+$\theta_s\ge L^+_j + L^-_j$, which gives $\theta^*_s$. Given $\theta_s = \theta^*_s$: if $a_{sj}>0$ set $z_{sj} = L^+_j$ and
+$\bar z_{sj} = \theta^*_s - L^+_j \ge L^-_j$, which costs $a_{sj}L^+_j$ and is the least possible; if $a_{sj}<0$ the
 mirror choice costs $|a_{sj}|L^-_j$; if $a_{sj}=0$ the row is free.
 \end{proof}
 
 \begin{remark}[what the linking rows buy]\label{rem:bpos}
-For a pair $(s,j)$ at most one of $e^+_{sj}$, $e^-_{sj}$ carries a nonzero objective coefficient; the other appears
-only in its own cuts and in row $j$ of \eqref{eq:link}. Eliminating it, $e^-_{sj} = e^0_s - e^+_{sj}\ge L^-_j$ when
-$a_{sj}>0$, shows that the linking rows do nothing but impose $e^0_s\ge\max_j(L^+_j+L^-_j)$: the active factor
+For a pair $(s,j)$ at most one of $z_{sj}$, $\bar z_{sj}$ carries a nonzero objective coefficient; the other appears
+only in its own cuts and in row $j$ of \eqref{eq:link}. Eliminating it, $\bar z_{sj} = \theta_s - z_{sj}\ge L^-_j$ when
+$a_{sj}>0$, shows that the linking rows do nothing but impose $\theta_s\ge\max_j(L^+_j+L^-_j)$: the active factor
 epigraphs stay at their own levels, and the block value differs from the unlinked one, $\bpos_sL_0 + \sum a_{sj}L^+_j
-+ \sum|a_{sj}|L^-_j$, exactly by $\bpos_s\,(e^{0*}_s - L_0)$. The posiform objective of \eqref{eq:c2l} is what one
-gets by substituting $e^+_{sj} = e^0_s - e^-_{sj}$ for $a_{sj}<0$ into $b_se^0_s + \sum_j a_{sj}e^+_{sj}$, and
-$\bpos_s$ is the weight that remains on $e^0_s$ after that substitution. Hence the tightening from \textsc{C2R} to
++ \sum|a_{sj}|L^-_j$, exactly by $\bpos_s\,(\theta^*_s - L_0)$. The posiform objective of \eqref{eq:c2l} is what one
+gets by substituting $z_{sj} = \theta_s - \bar z_{sj}$ for $a_{sj}<0$ into $b_s\theta_s + \sum_j a_{sj}z_{sj}$, and
+$\bpos_s$ is the weight that remains on $\theta_s$ after that substitution. Hence the tightening from \textsc{C2R} to
 \textsc{C2L} is carried entirely by the residual base mass: a scenario with $\bpos_s = 0$, which happens when every
 unit of its base probability can be moved away by closing sites, is bounded as in the unlinked model. In the generator
 of Section~\ref{sec:problem} every scenario has $\bpos_s\approx 0.009$: a tenth of each low-demand scenario's base
 mass $0.091$ is immovable, and each high-demand scenario keeps its whole base mass $0.009$ since nothing is moved
 away from it. The weight on the linking is therefore small; that it still removes two thirds of the unlinked gap (Section~\ref{sec:results}) is
-because $e^{0*}_s - L_0$ is large at fractional points, where the factor levels $L^+_j + L^-_j$ sit well above $L_0$.
+because $\theta^*_s - L_0$ is large at fractional points, where the factor levels $L^+_j + L^-_j$ sit well above $L_0$.
 \end{remark}
 
 Each level in \eqref{eq:levels} is a maximum of affine functions of $(y,Y)$, so $\varphi_s$ is convex
-piecewise-linear in $(y,Y)$, and a subgradient is read off the active pieces (envelope theorem). Let $k_0$, $k^+_j$,
-$k^-_j$ be the indices attaining the maxima in \eqref{eq:levels} (a level equal to $0$ has gradient $0$), and let
-$j^*$ attain $\max_j L^+_j+L^-_j$. Ties, among the $j$ or between $L_0$ and $L^+_{j^*}+L^-_{j^*}$, are exactly the
-points where $\varphi_s$ is not differentiable; any choice of the active piece gives an element of the
-subdifferential of a pointwise maximum of convex functions, and the master cut \eqref{eq:mcut} is valid for any element
-of it. With $Y_{jj} = y_j$ and $Y_{jl}$ stored once for $j<l$, the gradients of the three
-levels are, writing $\partial_{y_l}$ and $\partial_{Y_{jl}}$ for the coordinates,
-\begin{equation}\label{eq:grad}
-\begin{aligned}
-\nabla L_0:\ & \partial_{y_l} = -g_{k_0,l}\quad(\text{all } l);\\
-\nabla L^+_j:\ & \partial_{y_j} = \ad_{k^+_j} - g_{k^+_j,j},\qquad \partial_{Y_{jl}} = -g_{k^+_j,l}\quad (l\ne j);\\
-\nabla L^-_j:\ & \partial_{y_j} = -\ad_{k^-_j},\qquad \partial_{y_l} = -g_{k^-_j,l}\quad (l\ne j),\qquad \partial_{Y_{jl}} = +g_{k^-_j,l}\quad (l\ne j),
-\end{aligned}
-\end{equation}
-where $\partial_{Y_{jl}}$ is the derivative with respect to the stored pair $Y_{\min(j,l)\max(j,l)}$, contributions of
-rows $j$ and $l$ to the same stored pair add, and the diagonal $Y_{jj} = y_j$ has been folded into $\partial_{y_j}$:
-in $L^+_j$ the term $-g_{k,j}Y_{jj}$ contributes $-g_{k,j}$ to $\partial_{y_j}$, in $L^-_j$ the term
-$-g_{k,j}(y_j - Y_{jj})$ vanishes. The subgradient of $\varphi_s$ is then
-\begin{equation}\label{eq:subgrad}
-\gamma_s = \bpos_s\,\nabla e^{0*}_s + \sum_{a_{sj}>0}a_{sj}\nabla L^+_j + \sum_{a_{sj}<0}|a_{sj}|\nabla L^-_j,\qquad
-\nabla e^{0*}_s = \begin{cases}\nabla L_0 & \text{if } e^{0*}_s = L_0,\\ \nabla L^+_{j^*}+\nabla L^-_{j^*} & \text{otherwise.}\end{cases}
-\end{equation}
-Evaluating all $S$ blocks costs one matrix product $G_s Y\T$ per scenario and nothing else; no LP is solved.
+piecewise-linear in $(y,Y)$, and a subgradient $\gamma_s$ is read off the active pieces: the gradients of the cuts
+attaining $L_0$, $L^+_j$ and $L^-_j$, combined with the weights of \eqref{eq:phi} (Appendix~\ref{app:grad} gives the
+coordinates). Evaluating all $S$ blocks with their subgradients costs one matrix product $G_sY\T$ per scenario and
+nothing else; no LP is solved.
 
 \paragraph{Node bound.} The value of \eqref{eq:c2l} at a node with box $[\ell,u]$ on $y$ is
 \begin{equation}\label{eq:node}
 \min\Big\{ f\T y + \sum_s \varphi_s(y,Y)\ :\ \ell\le y\le u,\ (y,Y)\ \text{in the McCormick set}\Big\},
 \end{equation}
-a convex problem which we solve as a multicut cutting-plane (Benders) master over $(y,Y,\theta)$, $\theta\in\mathbb{R}^S$, with
-the McCormick rows and the cuts
-\begin{equation}\label{eq:mcut}
-\theta_s\ \ge\ \varphi_s(\hat y,\hat Y) + \gamma_s\T\big((y,Y)-(\hat y,\hat Y)\big),\qquad \gamma_s\ \text{from \eqref{eq:subgrad} at } (\hat y,\hat Y).
-\end{equation}
-Its value is a lower bound on \eqref{eq:node} at every iteration; the best $f\T z + \sum_s\varphi_s(z)$
-seen is an upper bound; they meet at the optimum. When the loop stops at tolerance $10^{-6}$ it is the master LP
-value, the dual-valid side, that is recorded as the node's bound in the tree, never the oracle value. The LP solver only ever sees this master, which has
-$n + n(n-1)/2 + S$ columns, $3n(n-1)/2$ McCormick rows and a few thousand active cuts.
-
-\paragraph{Stabilization and engineering.} Plain Kelley steps oscillate on this master. We generate cuts at the
-in-out point $z = \lambda x + (1-\lambda)c$ \cite{benameur}, where $x$ is the master solution, $c$ the center (best
-point so far) and $\lambda = 0.2$; if the cut at $z$ does not cut off $x$ a Kelley step at $x$ follows. The center
-persists across nodes of the tree, projected onto the new box and the McCormick set, so each node starts from a point
-already near-optimal for its parent. Cut rows that have been basic and slack for more than five consecutive solves
-are deleted, which keeps the master at 1,000--4,000 rows. Each solve is a warm dual simplex from the previous basis
-with devex pricing (HiGHS 1.15.1 \cite{highs}); the solver state is reset before every solve, which costs nothing
-measurable and avoids a rare stall of warm re-solves.
+a convex problem with a closed-form oracle. We solve it as a multicut Benders master over $(y,Y,\eta)$,
+$\eta\in\mathbb{R}^S$: the McCormick rows, and for every scenario the optimality cuts
+$\eta_s\ge\varphi_s(\hat y,\hat Y) + \gamma_s\T\big((y,Y)-(\hat y,\hat Y)\big)$ at the points $(\hat y,\hat Y)$
+visited. The master value is a lower bound on \eqref{eq:node} at every iteration and the best oracle value an upper
+bound; the loop stops at relative tolerance $10^{-6}$, and the master value, the dual-valid side, is recorded as the
+node bound. The master is stabilized by in-out steps \cite{benameur} from a center that persists across the nodes of
+the tree, and slack cut rows are aged out, so the LP the solver sees has $n + n(n-1)/2 + S$ columns,
+$3n(n-1)/2$ McCormick rows and 1,000--4,000 active cuts whatever the size of the dual-vertex pool
+(Appendix~\ref{app:impl}).
 
 \begin{remark}
 The decomposition computes the same bound as the monolithic LP \eqref{eq:c2l}; it is a different way to compute it.
 Its advantage is that the growth of the cut pool never enters the LP the solver sees: new dual vertices only change
-the closed-form blocks.
+the closed-form blocks. Section~\ref{sec:results} measures what this is worth against solving \eqref{eq:c2l}
+directly, with its cuts as lazy constraints, inside a MIP solver.
 \end{remark}
 
 \section{Branch-and-cut}\label{sec:bnc}
 
-\paragraph{Root.} Seed the pool with the dual vertices at $y = \mathbf 0$ and $y = \mathbf 1$. Alternate: compute
-the bound \eqref{eq:node} at the root box to tolerance; separate at its point by solving one recourse LP per factor
-($S(1+2n)$ LPs, parallel over scenarios) and adding every violated vertex to the pool; repeat until nothing is
-violated. The bound is first computed to a loose tolerance $10^{-4}$ and tightened to $10^{-6}$ only once separation
-finds nothing. Rounding the root point gives the first incumbent.
+The tree is a plain best-first branch-and-bound on $y$ with the node bound \eqref{eq:node}. What is specific to the
+relaxation is where its cuts are generated and how a leaf is certified.
 
-\paragraph{Tree.} Best-first on the parent bound; branching on the most fractional coordinate. At a node the bound runs
-from the persistent center with the node box and an \emph{incumbent cutoff}: as soon as the master value exceeds
-the incumbent the node is pruned without finishing the bound, since the master value is a valid lower bound at every
-iteration.
+\paragraph{Root.} The pool is seeded with the dual vertices at $y = \mathbf 0$ and $y = \mathbf 1$. The root
+alternates between the bound \eqref{eq:node} on $[0,1]^n$ and separation at its point, one recourse LP per factor,
+$S(1+2n)$ LPs in parallel over the scenarios, every violated vertex added to the pool, until nothing is violated.
+Rounding the root point gives the first incumbent.
 
-\paragraph{Cuts are global.} $\varphi_s$ does not depend on the node box, so every scenario cut in the master and
-every dual vertex in the pool is valid at every node. Nothing is undone on backtracking.
+\paragraph{Tree.} Nodes are processed best-first on the parent bound and branched on the most fractional coordinate.
+A node's bound runs from the persistent center with the node box and stops as soon as the master value exceeds the
+incumbent, since that value is a valid lower bound at every iteration. Because $\varphi_s$ does not depend on the node
+box, every scenario cut and every dual vertex is valid at every node, and nothing is undone on backtracking.
 
-\paragraph{Integer leaves.} At a binary $\hat y$ the McCormick rows force $Y = \hat y\hat y\T$, and the levels
-collapse: $L^+_j = \hat y_jL_0$, $L^-_j = (1-\hat y_j)L_0$, so $\varphi_s(\hat y,\hat y\hat y\T) = p_s(\hat y)\,L_0$.
-The leaf is checked with $S$ recourse LPs: if $Q_s(\hat y) > L_0$ for some $s$ the new vertex is added and the node
-re-bounded from its center; otherwise $L_0 = Q_s(\hat y)$ for all $s$, the node bound equals $F(\hat y)$ by
-Proposition~\ref{prop:exact}, and $\hat y$ updates the incumbent. This is the only place where exactness of the final
-answer is established.
+\paragraph{Integer leaves.} At a binary $\hat y$ the McCormick rows force $Y = \hat y\hat y\T$ and the levels
+collapse, $L^+_j = \hat y_jL_0$ and $L^-_j = (1-\hat y_j)L_0$, so $\varphi_s(\hat y,\hat y\hat y\T) = p_s(\hat y)\,L_0$.
+The leaf is certified with $S$ recourse LPs: if $Q_s(\hat y) > L_0$ for some $s$ the new vertex is added and the node
+re-bounded; otherwise the node bound equals $F(\hat y)$ by Proposition~\ref{prop:exact} and $\hat y$ updates the
+incumbent. This is the only place where exactness of the final answer is established.
 
-\paragraph{Why fractional nodes do not separate.} New dual vertices are separated only at the root (every factor,
-$S(1+2n)$ LPs per round) and at integer leaves ($S$ LPs). On the 15 instances of Table~\ref{tab:main} the root
-generates 9,200 to 46,100 vertices per instance and the whole tree adds 0 to 19 more; on nine instances the tree
-adds at most one. The root pool is in practice complete for the tree, because the lifted cuts of every factor at the
-converged root point already contain the vertices that are optimal in the neighbourhood the tree explores, and any
-vertex still missing at an integer leaf is caught there before the leaf can become an incumbent. Separating at
-fractional nodes would cost $S(1+2n)$ LPs per node for cuts the root has already found.
+\paragraph{Separation and heuristic.} Dual vertices are separated at the root and at integer leaves only. Every
+fractional node point is rounded, once per distinct rounded vector, and evaluated exactly with $S$ recourse LPs whose
+optimal vertices enter the pool. On the instances of Section~\ref{sec:results} the root generates 9,200--46,100
+vertices and the whole tree adds 0--19 more, so the root pool is in practice complete for the tree
+(Appendix~\ref{app:impl} says why), and the optimum is found within the first 30 nodes; the rest of the tree is
+proof. Under a wall limit the smallest open bound is reported.
 
-\paragraph{Heuristic and proof.} Every fractional node point is rounded once per distinct rounded vector and
-evaluated exactly with $S$ recourse LPs, whose optimal dual vertices go into the pool at no extra cost, so the pool
-holds an optimal vertex for every integer point the heuristic has visited; on our instances the optimum is found within the first 30 nodes and the rest
-of the tree is proof. The run is proven when the heap is empty. Under a wall limit the smallest open bound is reported.
-
-The McCormick solver used for comparison is the same tree code with the node bound replaced by the incremental
-\textsc{MC-B} LP, the same heuristic and the same tolerance. The two solvers differ only in the relaxation.
+The McCormick solver used for comparison in the same tree is this code with the node bound replaced by the
+incremental \textsc{MC-B} LP, the same heuristic and the same tolerance; the two differ only in the relaxation.
 
 \section{Computational results}\label{sec:results}
 
-All runs on one 8-core laptop (Apple silicon, 16 GB), C++ solver with HiGHS 1.15.1 for all LPs, eight threads for the
-recourse LPs, tolerance $10^{-6}$, wall limits 7,200 s at 25--40 sites and 14,400 s at 50, idle machine. Three
-masters are run through the \emph{same} branch-and-cut code, heuristic and tolerance: \textsc{MC-B} with the static
-bounds $[Q_s(\mathbf 1),\,\pen\sum_k d_{sk}]$ of Section~\ref{sec:mcc}; \textsc{MC-B} with \emph{node-local} bounds,
-where at every node $\theta_s$ is bounded by $[Q_s(u),\,Q_s(\ell)]$ for the node box $\ell\le y\le u$ (monotonicity of
-$Q_s$ in $y$), the four McCormick rows per $(s,j)$ are rewritten with the node constants, and the recourse LPs this
-costs are charged to the run (a child changes one side of the box, so one of $Q_s(u)$, $Q_s(\ell)$ is inherited from
-the parent and $S = 20$ LPs are solved per node); and the decomposed linked master of Section~\ref{sec:decomp}. The
-McCormick masters separate Benders cuts once at every fractional node point and at integer points; the rounding
-heuristic and its dual vertices are shared by all three. Five seeds per size; the static master, which proves
-nothing above 35 sites, is run on seeds 1--3 only. The unlinked master of Section~\ref{sec:linked} (cuts
+All runs on one 8-core laptop (Apple silicon, 16 GB), tolerance $10^{-6}$, wall limits 7,200 s at 25--40 sites and
+14,400 s at 50, idle machine, five seeds per size. The decomposed solver is C++ with HiGHS 1.15.1 \cite{highs} for
+every LP and eight threads for the recourse LPs. Two kinds of baseline are run.
+
+The first is the standard exact method: the McCormick model \textsc{MC-B} of Section~\ref{sec:mcc} inside SCIP
+10.0.3 \cite{scip} with the Benders cuts as lazy constraints. A constraint handler separates the cuts at every LP
+solution of the tree and at every integral one (S recourse LPs, the violated Benders rows added as global cuts) and
+rejects any candidate solution whose $\theta_s$ lies below $Q_s(y)$; SCIP's presolve, cutting planes, primal
+heuristics, node selection and branching are left at their defaults, SCIP runs single-threaded and the recourse LPs
+use eight threads, as in the decomposed solver. The monolithic linked master \eqref{eq:c2l} is run inside SCIP in the
+same way, its cuts \eqref{eq:cut0}--\eqref{eq:cutm} separated with $S(1+2n)$ recourse LPs at fractional points and
+$S$ at integral ones, so that the two relaxations meet in the same solver and differ in nothing but the cuts.
+
+The second kind isolates the relaxation from the solver: \textsc{MC-B} inside the tree code of
+Section~\ref{sec:bnc}, with the static bounds $[Q_s(\mathbf 1),\,\pen\sum_k d_{sk}]$ and with \emph{node-local}
+bounds, where at every node $\theta_s$ is bounded by $[Q_s(u),\,Q_s(\ell)]$ for the node box $\ell\le y\le u$
+(monotonicity of $Q_s$ in $y$), the McCormick rows are rewritten with the node constants, and the $S$ recourse LPs this
+costs per node are charged to the run. These masters separate Benders cuts once at every fractional node point and at
+integer points and share the rounding heuristic with the decomposed solver. The static master, which proves nothing
+above 35 sites, is run on seeds 1--3 only. The unlinked master of Section~\ref{sec:linked} (cuts
 \eqref{eq:cutp}--\eqref{eq:cutm} without rows \eqref{eq:link}) is reported at the root only.
 
 \begin{table}[ht]
@@ -504,7 +536,78 @@ $\ell = \mathbf 0$, $u = \mathbf 1$ and the two bound choices coincide.
 
 \begin{table}[ht]
 \centering\small
-\caption{Branch-and-cut: nodes and wall seconds to proven optimality, same C++ tree code for all three masters.
+\caption{The two relaxations inside SCIP 10.0.3 with their cuts as lazy constraints, against the decomposed
+branch-and-cut (Table~\ref{tab:main}). ``Root gap'' is SCIP's dual bound at the end of its root node, after its own
+cutting planes, against $F^*$; ``unproven'' gives the gap at the wall limit (7,200 s at 25--40 sites, 14,400 s at 50).
+The linked master in SCIP is run on seeds 1--3.}
+\label{tab:scip}
+\begin{tabular}{rr rrr rrr rr}
+\toprule
+& & \multicolumn{3}{c}{\textsc{MC-B} in SCIP} & \multicolumn{3}{c}{linked master \eqref{eq:c2l} in SCIP} & \multicolumn{2}{c}{decomposed}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-10}
+$n$ & seed & root gap & nodes & time (s) & root gap & nodes & time (s) & nodes & time (s)\\
+\midrule
+% TAB3-BEGIN (generated by solver/build/make_tables)
+25 & 1 & 4.89\% & 2,185 & 16 & 0.35\% & 54 & 94 & 71 & 15\\
+25 & 2 & 3.44\% & 492 & 5 & 0.10\% & 17 & 61 & 9 & 4\\
+25 & 3 & 4.71\% & 1,687 & 11 & 0.30\% & 27 & 101 & 19 & 11\\
+25 & 4 & 6.06\% & 2,760 & 21 &  &  &  & 21 & 12\\
+25 & 5 & 4.95\% & 5,113 & 28 &  &  &  & 129 & 26\\
+30 & 1 & 3.73\% & 9,062 & 71 & 0.26\% & 87 & 346 & 53 & 24\\
+30 & 2 & 3.53\% & 1,773 & 13 & 0.07\% & 43 & 410 & 57 & 22\\
+30 & 3 & 4.11\% & 1,631 & 12 & 0.21\% & 19 & 82 & 27 & 10\\
+30 & 4 & 4.22\% & 3,883 & 30 &  &  &  & 125 & 82\\
+30 & 5 & 6.03\% & 3,089 & 18 &  &  &  & 109 & 39\\
+35 & 1 & 3.89\% & 6,839 & 48 & 0.13\% & 38 & 499 & 37 & 36\\
+35 & 2 & 3.53\% & 5,672 & 35 & 0.41\% & 287 & 3,307 & 431 & 249\\
+35 & 3 & 3.56\% & 5,357 & 39 & 0.21\% & 71 & 967 & 143 & 91\\
+35 & 4 & 3.64\% & 2,492 & 16 &  &  &  & 311 & 133\\
+35 & 5 & 5.29\% & 251 & 3 &  &  &  & 67 & 80\\
+40 & 1 & 3.68\% & 4,031 & 35 & 0.09\% & 28 & 1,369 & 21 & 53\\
+40 & 2 & 6.37\% & 102,065 & 753 & 0.11\% & 63 & 2,390 & 91 & 94\\
+40 & 3 & 5.18\% & 16,982 & 116 & 0.20\% & 87 & 2,014 & 101 & 155\\
+40 & 4 & 4.78\% & 164,531 & 1,157 &  &  &  & 117 & 163\\
+40 & 5 & 4.14\% & 83,116 & 444 &  &  &  & 317 & 452\\
+50 & 1 & 5.35\% & 50,026 & 423 & 0.16\% & 141 & 7,390 & 125 & 394\\
+50 & 2 & 5.66\% & 238,970 & 3,803 & 0.11\% & 65 & 653 & 63 & 193\\
+50 & 3 & 5.01\% & 749,811 & unproven (1.18\%) & 0.16\% & 254 & 12,580 & 281 & 706\\
+50 & 4 & 4.48\% & 78,549 & 7,077 &  &  &  & 113 & 517\\
+50 & 5 & 3.95\% & 340,235 & 2,181 &  &  &  & 205 & 448\\
+% TAB3-END
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The two relaxations in one solver.} Table~\ref{tab:scip} is the comparison that does not depend on our
+tree code. SCIP's presolve and cutting planes take the McCormick root gap from the 6--10\% of Table~\ref{tab:root} to
+3.4--6.4\%, and its heuristics hold the optimum early. Up to 35 sites that is enough: the lazy-constraint
+\textsc{MC-B} proves every instance in 3--71 s with trees of 250--9,000 nodes, is faster than the decomposed solver
+on seven of fifteen instances, by up to a factor of 27 (35 sites, seed 5: 3 s against 80 s), and is within a factor
+of two of it on all but one (30 sites, seed 1: 71 s against 24 s). From 40 sites the
+picture inverts. The \textsc{MC-B} tree holds $4{,}000$--$165{,}000$ nodes at 40 sites and $50{,}000$--$750{,}000$ at
+50; its times spread from 35 s to 1,157 s at 40 sites and from 423 s to 7,077 s on four of the five 50-site
+instances, while the fifth (seed 3) is unproven after four hours and 750,000 nodes, with a 1.2\% gap and an incumbent
+0.11\% above the optimum. The decomposed solver, whose worst case is 706 s, is faster on seven of the ten instances,
+by factors of 5--20 on the six where the two differ by more than a factor of two (at least 20 on the unproven one).
+In SCIP the McCormick relaxation fails later, not differently: at the rate its root gap dictates, and a stronger
+solver moves the crossover from 30 sites (Table~\ref{tab:main}) to 40.
+
+The linked master inside SCIP isolates the cause. With the same solver, the same separation code and the same
+instances, replacing the McCormick rows by the lifted ones takes SCIP's root gap to 0.07--0.41\% and its tree to
+17--287 nodes,
+a factor of about 30 below \textsc{MC-B} at 25 sites rising to 350--3,700 at 50; the bound, not the tree code, is
+what shrinks the tree. What the monolithic form loses is the node: the LP over $(y, Y, \theta, z, \bar z)$ with its
+$\binom{n}{2}$ pair variables and the accumulated cuts takes more than 99\% of the time, 61--12,580 s against
+4--706 s for the decomposition of the same relaxation, a factor of $3$--$19$ at 50 sites, where SCIP's \textsc{MC-B}
+is faster than SCIP's linked master on one instance of three and unproven on another that the linked master
+proves in 254 nodes. The two SCIP columns of Table~\ref{tab:scip} are the two
+halves of the paper's claim: the lifted relaxation is what makes the tree small, and the scenario decomposition is
+what makes the relaxation affordable.
+
+\begin{table}[ht]
+\centering\small
+\caption{Branch-and-cut in the tree code of Section~\ref{sec:bnc}: nodes and wall seconds to proven optimality, the same
+code for all three masters.
 ``Unproven'' gives the gap at the wall limit (7,200 s at 25--40 sites, 14,400 s at 50); the static master is not run on
 seeds 4--5. For the decomposed solver ``root'' is the time of the root cutting-plane loop, included in ``time''.}
 \label{tab:main}
@@ -545,49 +648,21 @@ $n$ & seed & nodes & time (s) & nodes & time (s) & nodes & root (s) & time (s)\\
 \end{tabular}
 \end{table}
 
-\paragraph{Trees.} The decomposed solver proves all 25 instances in tens to hundreds of nodes. Static
-\textsc{MC-B} needs thousands of nodes at 25 sites and tens of thousands from 30; it proves every 30-site instance
-(one in 75 minutes), two of three at 35, and none at 40 or 50, where after two and four hours its gaps are
-1.5--3.4\% and its best solution is not the optimum on three of the six instances. Node-local bounds are the fair
-comparison and they change the picture at small sizes: the McCormick tree shrinks by a factor of $4$--$8$ against
-the static tree in the same code at 25 sites, and at 25--30 sites its time is within a factor of ten of the
-decomposed solver's on every seed, faster on two of ten. What node-local bounds do not change is the growth rate. The
-McCormick tree at 25, 30, 35, 40, 50 sites holds about 700, 1,500, 2,600, 11,000, 22,000 nodes on seeds 1--3
-(unproven runs counted at the wall), a factor of about two per five sites, because every node still starts from the
-6--10\% root gap and tightens only by branching; the decomposed tree stays in the tens to hundreds because its node
-gap is 0.1--0.5\% before the first branch. At 40 sites the node-local master is $6$--$14\times$ slower on the three
-seeds it proves and unproven after two hours on seeds 2 and 4 (gaps 0.15\% and 0.41\%); at 50 sites it proves seed
-1 alone, in 13,863 s against 394 s, and leaves the other four unproven after four hours at 0.40--1.32\%. It always
-holds the optimal solution; what it lacks is the proof. The node counts, not the wall times, are the cleanest statement
-of what the relaxation buys. Seeds 4 and 5 fall inside the ranges of seeds 1--3 for the decomposed solver (root gaps
-0.08--0.55\%, 12--517 s).
-
-\paragraph{McCormick inside a full MIP solver.} To rule out a weak implementation of the comparison, static
-\textsc{MC-B} was also handed to the HiGHS MIP solver: the MILP is built with the complete cut pool of the converged
-\textsc{MC-B} root LP of Table~\ref{tab:root}, solved to integer optimality, the integer point is separated with
-$S$ recourse LPs, the new cuts are appended and the MILP re-solved (HiGHS has no lazy-constraint callback, so each
-round is a fresh MIP solve; 1,800 s per solve, 7,200 s wall). On the six 30- and 40-site instances of seeds 1--3 it
-proves all six in three to seven rounds: 180, 36 and 30 s at 30 sites and 234, 1,264 and 584 s at 40, against 24, 22,
-10, 53, 94 and 155 s for the decomposed solver in Table~\ref{tab:main}. The MIP solver, with its own cutting planes,
-presolve and primal heuristics, closes the McCormick root gap two to twenty-five times faster than our node-local
-\textsc{MC-B} tree, and it still needs 1.6 to 13 times the wall time of the decomposed solver on every instance
-(2,328 s against 358 s summed), whose tree has none of that machinery. Restarting the MIP every round discards its
-tree, which a lazy-constraint callback would keep: on the slowest instance the six MIP solves take 75 to 310 s each,
-every one a tree built from scratch at 40 sites. The experiment shows that a mature
-MIP code narrows the margin but does not remove it, because the gap it has to close by branching is the same 6.7--9.7\%
-of Table~\ref{tab:root} that the plain tree faces.
-Seeding the node-local McCormick master with the converged linked root pool instead of its own, as a referee
-suggested, changes nothing measurable: on the nine instances with 25 to 35 sites the McCormick root value is the same
-to the printed digits, because the converged McCormick root already satisfies every Benders cut at its own point and
-the linked pool contains no row the McCormick master can express, and the trees differ from the unseeded ones by at
-most 3\% in nodes (2,157 against 2,191 on the first 30-site instance) and by a few seconds.
-The root gap, not the tree code, is what the McCormick master cannot overcome.
-
-\paragraph{Lazy McCormick rows.} The McCormick rows of the linked master (Section~\ref{sec:linked}) can be added only
-when violated, like the lifted cuts. In the C++ code on the 50-site instance of seed 2 this takes the run from 277 s
-and 87 nodes to 226 s and 65 nodes with the same optimum and the same final row count ($\approx$3,800); on the sparse
-40-site instance below the row count falls from 986 to 899 at equal time. The rows are cheap and mostly tight, so the
-gain is modest.
+\paragraph{The same tree, two relaxations.} Table~\ref{tab:main} removes the solver from the comparison. The
+decomposed solver proves all 25 instances in tens to hundreds of nodes. Static \textsc{MC-B} needs thousands of nodes
+at 25 sites and tens of thousands from 30; it proves none of the 40- and 50-site instances, where after two and four
+hours its gaps are 1.5--3.4\%. Node-local bounds shrink the McCormick tree by a factor of $4$--$8$ at 25 sites, and
+at 25--30 sites its time is within a factor of ten of the decomposed solver's on every seed, faster on two of ten.
+What they do not change is the growth rate: the McCormick tree at 25, 30, 35, 40, 50 sites holds about 700, 1,500,
+2,600, 11,000, 22,000 nodes on seeds 1--3 (unproven runs counted at the wall), a factor of about two per five sites,
+because every node still starts from the 6--10\% root gap and tightens only by branching, while the decomposed tree
+stays in the tens to hundreds because its node gap is 0.1--0.5\% before the first branch. At 50 sites the
+node-local master proves one instance of five, in 13,863 s against 394 s, and leaves the others at 0.40--1.32\% after
+four hours; it always holds the optimal solution and lacks the proof. Seeding it with the converged linked root pool
+instead of its own, as a referee suggested, changes neither its root value nor its tree by more than 3\%, because
+the linked pool contains no row the McCormick master can express. The node counts are the cleanest statement of what
+the relaxation buys, and they are the same story as Table~\ref{tab:scip}: the root gap, not the tree code, is what
+the McCormick master cannot overcome.
 
 \paragraph{Where the time goes.} In the decomposed solver the master LP solve is 95--100\% of the wall time on the
 40- and 50-site instances of Table~\ref{tab:main} (0.07--0.10 s per solve at $n = 40$, 0.15--0.20 s at $n = 50$,
@@ -595,32 +670,33 @@ gain is modest.
 measurable against them: the master LP is the cost.
 
 \begin{table}[ht]
-\centering\small
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
 \caption{Sensitivity to the number of scenarios and to the endogeneity, $n = 30$, $m = 15$: decomposed solver (C++,
-two threads) and node-local \textsc{MC-B} (C++, $S$ recourse LPs per node, wall 3,600 s); the $S = 20$ strong rows are the instances of
-Table~\ref{tab:main}. ``Weak'' endogeneity: uniform base probabilities, each opened site moving at most $0.9/(nS)$
-of mass per scenario along a linear ramp across scenarios.}
+two threads), node-local \textsc{MC-B} (C++, $S$ recourse LPs per node, wall 3,600 s) and \textsc{MC-B} inside SCIP
+with lazy Benders cuts (wall 3,600 s; its root gap is SCIP's dual bound after its own root cuts); the $S = 20$ strong
+rows are the instances of Table~\ref{tab:main}. ``Weak'' endogeneity: uniform base probabilities, each opened site
+moving at most $0.9/(nS)$ of mass per scenario along a linear ramp across scenarios.}
 \label{tab:sens}
-\begin{tabular}{llr rrr rrr}
+\resizebox{\textwidth}{!}{\begin{tabular}{llr rrr rrr rrr}
 \toprule
-& & & \multicolumn{3}{c}{decomposed} & \multicolumn{3}{c}{\textsc{MC-B}, node-local}\\
-\cmidrule(lr){4-6}\cmidrule(lr){7-9}
-endogeneity & $S$ & seed & root gap & nodes & time (s) & root gap & nodes & time (s)\\
+& & & \multicolumn{3}{c}{decomposed} & \multicolumn{3}{c}{\textsc{MC-B}, node-local} & \multicolumn{3}{c}{\textsc{MC-B} in SCIP}\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}
+endogeneity & $S$ & seed & root gap & nodes & time (s) & root gap & nodes & time (s) & root gap & nodes & time (s)\\
 \midrule
-strong & 20  & 1 & 0.29\% & 63 & 36 & 6.75\% & 2,191 & 101\\
-strong & 20  & 2 & 0.07\% & 55 & 33 & 7.76\% & 663 & 15\\
-strong & 20  & 3 & 0.22\% & 25 & 13 & 6.71\% & 1,531 & 39\\
-strong & 50  & 1 & 0.26\% & 51 & 65 & 7.89\% & 1,239 & 164\\
-strong & 50  & 2 & 0.26\% & 83 & 56 & 8.77\% & 2,535 & 608\\
-strong & 50  & 3 & 0.24\% & 35 & 41 & 8.04\% & 1,599 & 239\\
-strong & 100 & 1 & 0.25\% & 159 & 196 & 8.41\% & 4,270 & unproven (0.20\%)\\
-strong & 100 & 2 & 0.18\% & 11 & 35 & 9.22\% & 3,189 & 2,235\\
-strong & 100 & 3 & 0.30\% & 37 & 65 & 7.49\% & 2,111 & 1,351\\
-weak   & 20  & 1 & 0.18\% & 141 & 22 & 0.79\% & 425 & 5\\
-weak   & 20  & 2 & 0.00\% & 0 & 0 & 0.00\% & 1 & 0\\
-weak   & 20  & 3 & 0.19\% & 123 & 43 & 0.71\% & 1,317 & 37\\
+strong & 20  & 1 & 0.29\% & 63 & 36 & 6.75\% & 2,191 & 101 & 3.73\% & 9,062 & 71\\
+strong & 20  & 2 & 0.07\% & 55 & 33 & 7.76\% & 663 & 15 & 3.53\% & 1,773 & 13\\
+strong & 20  & 3 & 0.22\% & 25 & 13 & 6.71\% & 1,531 & 39 & 4.11\% & 1,631 & 12\\
+strong & 50  & 1 & 0.26\% & 51 & 65 & 7.89\% & 1,239 & 164 & 5.11\% & 2,143 & 33\\
+strong & 50  & 2 & 0.26\% & 83 & 56 & 8.77\% & 2,535 & 608 & 5.42\% & 9,343 & 142\\
+strong & 50  & 3 & 0.24\% & 35 & 41 & 8.04\% & 1,599 & 239 & 5.83\% & 1,841 & 25\\
+strong & 100 & 1 & 0.25\% & 159 & 196 & 8.41\% & 4,270 & unproven (0.20\%) & 6.91\% & 9,368 & 300\\
+strong & 100 & 2 & 0.18\% & 11 & 35 & 9.22\% & 3,189 & 2,235 & 7.22\% & 5,990 & 194\\
+strong & 100 & 3 & 0.30\% & 37 & 65 & 7.49\% & 2,111 & 1,351 & 5.33\% & 5,206 & 171\\
+weak   & 20  & 1 & 0.18\% & 141 & 22 & 0.79\% & 425 & 5 & 0.24\% & 177 & 4\\
+weak   & 20  & 2 & 0.00\% & 0 & 0 & 0.00\% & 1 & 0 & --- & 1 & 0\\
+weak   & 20  & 3 & 0.19\% & 123 & 43 & 0.71\% & 1,317 & 37 & 0.30\% & 568 & 10\\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
 
 \paragraph{Scenarios and endogeneity.} Table~\ref{tab:sens} varies what the generator holds fixed elsewhere. The root
@@ -632,41 +708,45 @@ root gap is at or below 0.2\% and even the McCormick gap falls to 0.8\%; on seed
 strong instances used throughout are the hard end of the generator. For the node-local McCormick master the
 scenario count is what hurts: its root gap stays at 7.5--9.2\% and its time grows from 15--101 s at $S = 20$ to
 1,351 s or more at $S = 100$, one instance unproven in an hour (gap 0.20\%), against 35--196 s for the decomposed
-solver.
+solver. Inside SCIP the same McCormick model fares better: SCIP's root cuts bring its gap to 3.5--7.2\%, at $S = 20$
+and $50$ its time is within a factor of three of the decomposed solver's on every seed, either way, and on the weak
+instances, where the McCormick gap is below 0.3\%, it is the faster method (0--10 s against 0--43 s); only at
+$S = 100$, where its 5,000--9,000 nodes each cost $S$ recourse LPs, does it fall behind (171--300 s against
+35--196 s).
 
 \begin{table}[ht]
-\centering\small
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
 \caption{Instances with $b_s = 0$ on the high-demand scenarios (generator option \texttt{--bpos0}; $m = 15$, $S = 20$,
 strong endogeneity otherwise unchanged), on which the linking rows of those scenarios are vacuous. Root gaps
 $(F^* - v)/F^*$ of the three masters at the converged root LP, and the trees of the decomposed solver and of node-local
-\textsc{MC-B} (wall 3,600 s; the McCormick tree is run at 25 and 30 sites). $^\dagger$Gap against the incumbent of an
-unproven run, an upper bound on the true gap.}
+\textsc{MC-B} (wall 3,600 s; the McCormick tree is run at 25 and 30 sites) and of \textsc{MC-B} inside SCIP with lazy
+Benders cuts (wall 3,600 s). $^\dagger$Gap against the incumbent of an unproven run, an upper bound on the true gap.}
 \label{tab:bpos0}
-\begin{tabular}{ll rrr rr rr}
+\resizebox{\textwidth}{!}{\begin{tabular}{ll rrr rr rr rr}
 \toprule
-& & \multicolumn{3}{c}{root gap} & \multicolumn{2}{c}{decomposed} & \multicolumn{2}{c}{\textsc{MC-B}, node-local}\\
-\cmidrule(lr){3-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
-$n$ & seed & \textsc{MC-B} & unlinked & linked & nodes & time (s) & nodes & time (s)\\
+& & \multicolumn{3}{c}{root gap} & \multicolumn{2}{c}{decomposed} & \multicolumn{2}{c}{\textsc{MC-B}, node-local} & \multicolumn{2}{c}{\textsc{MC-B} in SCIP}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}
+$n$ & seed & \textsc{MC-B} & unlinked & linked & nodes & time (s) & nodes & time (s) & nodes & time (s)\\
 \midrule
 % TAB4-BEGIN
-25 & 1 & 23.95\% & 1.26\% & 1.20\% & 259 & 56 & 715 & 16\\
-25 & 2 & 19.15\% & 1.17\% & 1.13\% & 83 & 21 & 2,235 & 105\\
-25 & 3 & 23.87\% & 1.14\% & 1.05\% & 77 & 63 & 1,273 & 32\\
-30 & 1 & 26.25\% & 1.79\% & 1.71\% & 237 & 595 & 1,697 & 79\\
-30 & 2 & 32.26\% & 3.16\% & 3.05\% & 275 & 91 & 2,223 & 156\\
-30 & 3 & 16.94\% & 0.63\% & 0.57\% & 273 & 122 & 9,738 & unproven (0.74\%)\\
-35 & 1 & 22.83\% & 1.39\% & 1.32\% & 621 & 2,818 &  & \\
-35 & 2 & 27.44\% & 1.91\% & 1.83\% & 113 & 168 &  & \\
-35 & 3 & 25.19\%$^\dagger$ & 1.77\%$^\dagger$ & 1.70\%$^\dagger$ & 537 & unproven (0.23\%) &  & \\
-40 & 1 & 18.58\% & 0.83\% & 0.80\% & 771 & 2,379 &  & \\
-40 & 2 & 17.19\% & 0.34\% & 0.29\% & 135 & 199 &  & \\
-40 & 3 & 30.37\% & 1.44\% & 1.40\% & 415 & 2,834 &  & \\
+25 & 1 & 23.95\% & 1.26\% & 1.20\% & 259 & 56 & 715 & 16 & 1,150 & 7\\
+25 & 2 & 19.15\% & 1.17\% & 1.13\% & 83 & 21 & 2,235 & 105 & 3,242 & 19\\
+25 & 3 & 23.87\% & 1.14\% & 1.05\% & 77 & 63 & 1,273 & 32 & 2,397 & 16\\
+30 & 1 & 26.25\% & 1.79\% & 1.71\% & 237 & 595 & 1,697 & 79 & 7,914 & 71\\
+30 & 2 & 32.26\% & 3.16\% & 3.05\% & 275 & 91 & 2,223 & 156 & 2,889 & 19\\
+30 & 3 & 16.94\% & 0.63\% & 0.57\% & 273 & 122 & 9,738 & unproven (0.74\%) & 64,808 & 609\\
+35 & 1 & 22.83\% & 1.39\% & 1.32\% & 621 & 2,818 &  &  & 101,717 & 1,077\\
+35 & 2 & 27.44\% & 1.91\% & 1.83\% & 113 & 168 &  &  & 2,300 & 21\\
+35 & 3 & 25.19\%$^\dagger$ & 1.77\%$^\dagger$ & 1.70\%$^\dagger$ & 537 & unproven (0.23\%) &  &  & 96,390 & 796\\
+40 & 1 & 18.58\% & 0.83\% & 0.80\% & 771 & 2,379 &  &  & 157,647 & 2,843\\
+40 & 2 & 17.19\% & 0.34\% & 0.29\% & 135 & 199 &  &  & 277,258 & unproven (0.44\%)\\
+40 & 3 & 30.37\% & 1.44\% & 1.40\% & 415 & 2,834 &  &  & 6,351 & 59\\
 % TAB4-END
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
 
-\paragraph{When the linking rows are vacuous.} The linking rows tighten scenario $s$ by exactly $\bpos_s(e^{0*}_s - L_0)$
+\paragraph{When the linking rows are vacuous.} The linking rows tighten scenario $s$ by exactly $\bpos_s(\theta^*_s - L_0)$
 (Remark~\ref{rem:bpos}), so a scenario with $\bpos_s = 0$ gains nothing from them. Table~\ref{tab:bpos0} takes this to the
 limit: the generator variant \texttt{--bpos0} gives the high-demand half of the scenarios no base mass at all, so their
 whole probability is moved in by opened sites and their linking rows are vacuous. Three things happen. The linked and
@@ -676,37 +756,44 @@ probability of a scenario can swing from zero. And the gap is larger than on the
 the decomposed tree is larger and slower: 77--771 nodes and 21 s to 47 min, one 35-site instance unproven in an hour at
 0.23\%. On a gap of this size the cheaper McCormick node pays: at 25 and 30 sites the node-local \textsc{MC-B} tree is
 faster on four of six instances (16--156 s against 21--595 s) and unproven after an hour on the sixth (9,738 nodes,
-0.74\%) where the decomposed solver needs 122 s; the McCormick tree was not run at 35 and 40 sites. These instances
-mark the edge of the method: its advantage is the root, and when the root gap is in the percent range rather than the
-tenth of a percent, the per-node master LP is expensive for what it closes at small $n$.
+0.74\%) where the decomposed solver needs 122 s, and \textsc{MC-B} inside SCIP, whose root cuts bring the 17--32\%
+gap to 9--28\%, is faster than the decomposed solver on nine of the twelve instances, by $1.1$--$8\times$ at 25--35
+sites and $48\times$ on 40-site seed 3, and proves the 35-site instance the decomposed solver leaves open. The
+decomposed solver in turn proves 40-site seed 2 in 199 s where SCIP is at 0.44\% after an hour, and the two are
+within $1.2\times$ on 40-site seed 1. These instances mark the edge of the method: its advantage is the root, and
+when the root gap is in the percent range rather than the tenth of a percent, the per-node master LP is expensive for
+what it closes, and a modern solver on the McCormick model is the better tool at these sizes.
 
 \begin{table}[ht]
-\centering\small
+\centering\footnotesize
 \caption{Sensitivity to the number of customers, $n = 30$, $S = 20$, strong endogeneity, fresh instances from the
-C++ generator, decomposed solver with eight threads, wall 3,600 s. ``Pool'' is the number of dual vertices in the pool
-at the end of the root loop, ``added'' the vertices the tree adds to it. $^\dagger$Gap against the incumbent of an
+C++ generator, decomposed solver with eight threads and \textsc{MC-B} inside SCIP with lazy Benders cuts, wall
+3,600 s. ``Pool'' is the number of dual vertices in the pool at the end of the root loop, ``added'' the vertices the
+tree adds to it; SCIP's root gap is its dual bound after its own root cuts. $^\dagger$Gap against the incumbent of an
 unproven run, an upper bound on the true gap.}
 \label{tab:msens}
-\begin{tabular}{ll rrrr rr}
+\resizebox{\textwidth}{!}{\begin{tabular}{ll rrrr rr rrr}
 \toprule
-$m$ & seed & root gap & root (s) & pool & added & nodes & time (s)\\
+& & \multicolumn{6}{c}{decomposed} & \multicolumn{3}{c}{\textsc{MC-B} in SCIP}\\
+\cmidrule(lr){3-8}\cmidrule(lr){9-11}
+$m$ & seed & root gap & root (s) & pool & added & nodes & time (s) & root gap & nodes & time (s)\\
 \midrule
 % TAB5-BEGIN
-15 & 1 & 0.30\% & 10 & 8,041 & 56 & 111 & 61\\
-15 & 2 & 0.00\% & 3 & 2,196 & 0 & 3 & 3\\
-15 & 3 & 0.31\% & 7 & 3,791 & 329 & 233 & 92\\
-50 & 1 & 0.50\% & 24 & 16,008 & 1,018 & 985 & 325\\
-50 & 2 & 0.57\% & 58 & 19,635 & 456 & 131 & 142\\
-50 & 3 & 0.78\% & 58 & 16,806 & 2,083 & 397 & 282\\
-100 & 1 & 1.29\% & 167 & 31,585 & 23,328 & 3,485 & 1,950\\
-100 & 2 & 0.44\% & 77 & 29,385 & 202 & 63 & 115\\
-100 & 3 & 0.83\% & 58 & 20,716 & 4,293 & 781 & 382\\
-200 & 1 & 1.24\%$^\dagger$ & 203 & 42,640 & 53,934 & 3,858 & unproven (0.18\%)\\
-200 & 2 & 1.09\% & 285 & 51,539 & 9,433 & 1,431 & 1,113\\
-200 & 3 & 1.52\%$^\dagger$ & 272 & 48,914 & 45,334 & 5,302 & unproven (0.02\%)\\
+15 & 1 & 0.30\% & 10 & 8,041 & 56 & 111 & 61 & 5.19\% & 3,705 & 21\\
+15 & 2 & 0.00\% & 3 & 2,196 & 0 & 3 & 3 & 4.86\% & 819 & 9\\
+15 & 3 & 0.31\% & 7 & 3,791 & 329 & 233 & 92 & 3.85\% & 44,463 & 359\\
+50 & 1 & 0.50\% & 24 & 16,008 & 1,018 & 985 & 325 & 3.24\% & 9,493 & 95\\
+50 & 2 & 0.57\% & 58 & 19,635 & 456 & 131 & 142 & 3.18\% & 2,968 & 31\\
+50 & 3 & 0.78\% & 58 & 16,806 & 2,083 & 397 & 282 & 4.73\% & 20,608 & 233\\
+100 & 1 & 1.29\% & 167 & 31,585 & 23,328 & 3,485 & 1,950 & 5.10\% & 48,481 & 729\\
+100 & 2 & 0.44\% & 77 & 29,385 & 202 & 63 & 115 & 2.19\% & 884 & 16\\
+100 & 3 & 0.83\% & 58 & 20,716 & 4,293 & 781 & 382 & 2.18\% & 6,986 & 104\\
+200 & 1 & 1.24\%$^\dagger$ & 203 & 42,640 & 53,934 & 3,858 & unproven (0.18\%) & 3.41\%$^\dagger$ & 21,589 & 698\\
+200 & 2 & 1.09\% & 285 & 51,539 & 9,433 & 1,431 & 1,113 & 3.27\% & 6,799 & 214\\
+200 & 3 & 1.52\%$^\dagger$ & 272 & 48,914 & 45,334 & 5,302 & unproven (0.02\%) & 3.43\%$^\dagger$ & 30,022 & 690\\
 % TAB5-END
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
 
 \paragraph{Customers.} Table~\ref{tab:msens} varies the number of customers at 30 sites on fresh instances from the
@@ -721,6 +808,12 @@ one instance is proven in 19 min and two are unproven after an hour at 0.18\% an
 added to the pool in the tree. The time goes where it always does: on the two unproven instances 3,446 and 3,397 of
 the 3,600 s are master LP solves, 20--30 per node, since the node cutting-plane loop needs more iterations on a larger
 gap. The number of customers reaches the solver through the gap and the pool, not through the size of the recourse LPs.
+\textsc{MC-B} inside SCIP sees the customers differently. Its root gap after SCIP's cuts stays at 2--5\% at every
+$m$ while the lifted gap rises from 0.3\% to 1.1--1.5\%, its node costs $S$ recourse LPs whatever the size of the dual
+vertices, and it proves all twelve instances in 9--729 s: faster than the decomposed solver on ten of the twelve, by
+$1.2$--$7\times$, and it proves the two 200-customer instances the decomposed solver leaves open at 0.18\% and
+0.02\%. The lifted relaxation needs the gap ratio of the $m = 15$ instances to pay at 30 sites; with more customers
+the ratio falls from twenty to two or three, and the cheaper node wins.
 
 \section{Scaling and parallelism}\label{sec:scaling}
 
@@ -730,8 +823,9 @@ larger machine does not remove, and it sets what the dense master can do on a la
 
 \begin{table}[ht]
 \centering\small
-\caption{Dense master size at 4,000 rows; measured at $n = 50$, extrapolated on the 30--50-site trend. At $n = 100$
-the measured root takes 15,200 rows and 11--21 minutes.}
+\caption{Dense master size at 4,000 rows; measured at $n = 50$, extrapolated on the 30--50-site trend. The measured
+roots of Table~\ref{tab:dense} take 8,400--8,900 rows and 3--5 minutes at $n = 75$, 15,000--15,300 rows and 9--16 minutes
+at $n = 100$.}
 \label{tab:scale}
 \begin{tabular}{rrrrrr}
 \toprule
@@ -782,13 +876,47 @@ $n$ & seed & nodes & root (s) & tree (s) & nodes & root (s) & tree (s) & tree & 
 \end{tabular}
 \end{table}
 
-\paragraph{Dense 100 sites.} The C++ root on the three dense 100-site instances closes in 1,185, 680 and 1,277 s at
-15,200--15,300 master rows, with root gaps to the best known solutions of 0.08\%, 0.04\% and 0.11\%: the gap does not
-widen with $n$ at fixed $S$ and $m$. The tree is another matter. On seed 1 with one coordinator and seven workers the
-search reached 100 nodes after 79 minutes with 89 nodes still open and a gap of 0.058\% (bounds 71.3123 and 71.3536),
-and was stopped. At a node gap that small many boxes tie, the best-first heap widens, and each node still costs a
-15,000-row master solve; closing a dense 100-site instance is a multi-hour job on eight cores and we report it as the
-practical limit of the dense master on this hardware, not as a solved row.
+\paragraph{Dense 75 and 100 sites.} Table~\ref{tab:dense} takes the dense instances past the main table, with the
+same generator, the same 4-hour wall and the same machine. The lifted root gap does not widen with $n$ at fixed $S$ and
+$m$: 0.01--0.13\% at 75 sites and 0.04--0.08\% at 100, against 5.1\% and 3.8\% for \textsc{MC-B} after SCIP's own
+cuts. The three 75-site instances are proven in 38--82 minutes with 161--411 nodes, almost all of it master LP time
+(8,400--8,900 rows, 10--17 s per node). At 100 sites the root takes 9--16 minutes, the node from 44 s to 3.6 minutes,
+and the tree decides the outcome: seed 2 is proven in 2 h 50 min with 231 nodes; seeds 1 and 3 reach the wall at gaps of
+0.056\% and 0.035\% with 97 and 51 nodes open at their last report, since at a node gap that small many boxes tie and
+the best-first heap widens. SCIP on the McCormick model is not in the same race. On the 75-site seed its tree passed 427,000 nodes with
+409,000 open after 2 h 29 min, occupying 25 GB on a 16 GB machine, and was stopped before the system ran out of swap;
+its gap was then 1.8\% to its own incumbent, which lies 0.38\% above the optimum the decomposed solver had proved in
+38 minutes. On the 100-site seed, with a 10 GB memory limit, it ran to the wall: 1.07 million nodes and a gap of
+1.3\%, against 0.056\% for the decomposed solver on the same instance. We report the two unproven 100-site rows as the
+practical limit of the dense master on this hardware: closing them is a multi-hour job for the node-parallel version
+of the next paragraph, not a question of the bound.
+
+\begin{table}[ht]
+\centering\small
+\caption{Dense instances at 75 and 100 sites ($m = 15$, $S = 20$, strong influence), wall 14,400 s, 8 threads for the
+recourse LPs. Decomposed solver on seeds 1--3; \textsc{MC-B} inside SCIP (lazy Benders cuts, single-threaded) on seed 1.
+Root gaps are against the best solution found, which is $F^*$ where proven. An unproven run shows its gap at the time it
+stopped; the 75-site SCIP run was interrupted at 8,923 s when its node tree reached 25 GB, the 100-site run had a 10 GB
+memory limit and reached the wall.}
+\label{tab:dense}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{rr rrrr rrr}
+\toprule
+& & \multicolumn{4}{c}{decomposed linked master} & \multicolumn{3}{c}{\textsc{MC-B} in SCIP}\\
+\cmidrule(lr){3-6}\cmidrule(lr){7-9}
+$n$ & seed & root gap & root (s) & nodes & time (s) & root gap & nodes & time (s)\\
+\midrule
+% TAB6-BEGIN (generated by solver/build/make_tables)
+75 & 1 & 0.01\% & 300 & 161 & 2,266 & 5.05\% & 427,437 & unproven (1.83\%), 8,923 s\\
+75 & 2 & 0.13\% & 162 & 411 & 4,902 &  & & \\
+75 & 3 & 0.08\% & 165 & 253 & 4,235 &  & & \\
+100 & 1 & 0.08\% & 689 & 118 & unproven (0.06\%), 14,488 s & 3.82\% & 1,068,950 & unproven (1.28\%), 14,400 s\\
+100 & 2 & 0.04\% & 516 & 231 & 10,214 &  & & \\
+100 & 3 & 0.05\% & 951 & 66 & unproven (0.03\%), 14,430 s &  & & \\
+% TAB6-END
+\bottomrule
+\end{tabular}}
+\end{table}
 
 \paragraph{Sparse influence at 100--500 sites.} At 500 sites with every site influencing demand, one facility shifts
 0.2\% of the probability mass, which is not a model anyone would build; the realistic structure is \emph{sparse
@@ -802,68 +930,63 @@ laptop with a root gap below 0.005\%. The dense and sparse masters give the same
 0.08\%). The last row raises the number of customers from 15 to 100: the root gap is still below 0.005\% and
 the root takes 108 s, but each node then costs about 1.5 s of recourse LPs and the tree is wide (2,865 nodes in two
 hours, gap 0.003\% at the wall), so the recourse, not the master, becomes the cost. \textsc{MC-B} has only $nS$
-bilinear terms and stays small at any size, so it remains the comparison at every scale; its root gap is unchanged by
-sparsity.
+bilinear terms and stays small at any size, and sparse influence is where it is tight: with ten influencing sites each
+moving a few percent of the mass, SCIP's root cuts bring its gap to 0.06--1.3\%, and \textsc{MC-B} inside SCIP proves
+the nine $m = 15$ instances in 4--34 s with 26--340 nodes, within a factor of two of the sparse decomposed master at
+100 sites and $1.1$--$8\times$ faster at 200--500, and leaves the $m = 100$ instance at 0.03\% after two hours where
+the decomposed solver leaves it at 0.003\%. The sparse lifting makes the linked master affordable at 500 sites; on
+these instances it does not make it necessary.
 
 \begin{table}[ht]
-\centering\footnotesize
+\centering\footnotesize\setlength{\tabcolsep}{3pt}
 \caption{Sparse-influence instances, $m = 15$, $S = 20$, about ten influencing sites per instance; decomposed C++
-solver with the sparse master, eight threads, wall 7,200 s.}
+solver with the sparse master, eight threads, wall 7,200 s, and \textsc{MC-B} inside SCIP with lazy Benders cuts on
+the same instances and wall (root gap: SCIP's dual bound after its own root cuts; $^\dagger$against the incumbent of an
+unproven run).}
 \label{tab:sparse}
-\begin{tabular}{rlr rrrrr}
+\resizebox{\textwidth}{!}{\begin{tabular}{rlr rrrrr rrr}
 \toprule
-$n$ & $\rho$ & seed & optimum & root gap (s) & nodes & time (s) & master rows\\
+& & & \multicolumn{5}{c}{decomposed, sparse master} & \multicolumn{3}{c}{\textsc{MC-B} in SCIP}\\
+\cmidrule(lr){4-8}\cmidrule(lr){9-11}
+$n$ & $\rho$ & seed & optimum & root gap (s) & nodes & time (s) & master rows & root gap & nodes & time (s)\\
 \midrule
-100 & 0.10 & 1 & 47.829147 & 0.08\% (1) & 255 & 8 & 2,164\\
-100 & 0.10 & 2 & 46.275180 & 0.04\% (1) & 121 & 4 & 2,184\\
-100 & 0.10 & 3 & 50.156085 & 0.04\% (1) & 43 & 6 & 3,610\\
-200 & 0.05 & 1 & 46.184683 & 0.01\% (3) & 35 & 8 & 6,112\\
-200 & 0.05 & 2 & 46.601454 & 0.01\% (3) & 2,155 & 114 & 4,901\\
-200 & 0.05 & 3 & 47.438137 & 0.01\% (3) & 667 & 59 & 4,448\\
-500 & 0.02 & 1 & 47.766355 & $<$0.005\% (12) & 57 & 26 & 12,207\\
-500 & 0.02 & 2 & 46.519291 & $<$0.005\% (31) & 385 & 222 & 20,922\\
-500 & 0.02 & 3 & 45.413226 & $<$0.005\% (17) & 167 & 82 & 19,723\\
-500, $m{=}100$ & 0.02 & 1 & 262.941205 & $<$0.005\% (108) & 2,865 & unproven (0.003\%) & 19,788\\
+100 & 0.10 & 1 & 47.829147 & 0.08\% (1) & 255 & 8 & 2,164 & 0.88\% & 52 & 4\\
+100 & 0.10 & 2 & 46.275180 & 0.04\% (1) & 121 & 4 & 2,184 & 0.16\% & 46 & 4\\
+100 & 0.10 & 3 & 50.156085 & 0.04\% (1) & 43 & 6 & 3,610 & 0.23\% & 41 & 8\\
+200 & 0.05 & 1 & 46.184683 & 0.01\% (3) & 35 & 8 & 6,112 & 0.06\% & 26 & 7\\
+200 & 0.05 & 2 & 46.601454 & 0.01\% (3) & 2,155 & 114 & 4,901 & 0.06\% & 340 & 22\\
+200 & 0.05 & 3 & 47.438137 & 0.01\% (3) & 667 & 59 & 4,448 & 0.49\% & 135 & 13\\
+500 & 0.02 & 1 & 47.766355 & $<$0.005\% (12) & 57 & 26 & 12,207 & 0.73\% & 36 & 19\\
+500 & 0.02 & 2 & 46.519291 & $<$0.005\% (31) & 385 & 222 & 20,922 & 1.18\% & 57 & 27\\
+500 & 0.02 & 3 & 45.413226 & $<$0.005\% (17) & 167 & 82 & 19,723 & 1.28\% & 95 & 34\\
+500, $m{=}100$ & 0.02 & 1 & 262.941205 & $<$0.005\% (108) & 2,865 & unproven (0.003\%) & 19,788 & 0.03\%$^\dagger$ & 438 & unproven (0.03\%)\\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
-
-\section{Related work}\label{sec:related}
-
-Dupa\v{c}ov\'a's classification separates exogenous from endogenous uncertainty and, within the latter, the case of a
-fixed scenario set with decision-dependent weights; she notes that convexity in the decision is lost and points to
-enumeration and branch-and-bound \cite{dupacova}. Hellemo, Barton and Tomasgard formulate exactly the scenario-weight
-model \eqref{eq:F} with linear-scaling and convex-combination forms of $p_s(y)$ and solve the bilinear programs with a
-global solver \cite{hellemo}. Ahmed casts discrete first-stage problems with decision-dependent uncertainty as 0--1
-hyperbolic programs \cite{ahmed}. Basciftci, Ahmed and Shen linearize binary-times-bounded-continuous products with
-the McCormick set and note its exactness on binary points \cite{basciftci}; that is \textsc{MC-B}. Pantuso's
-facility-location model with combinatorially many decision-dependent distributions enumerates distribution patterns
-and linearizes an indicator times the second-stage cost \cite{fl2025}, and Pantuso and Hewitt's L-shaped method for
-decision-dependent uncertainty uses McCormick envelopes for a distribution-independent LP bound \cite{pantuso}. In terms of scale, the exact methods above report at most 10 candidate sites in a monolithic McCormick MILP
-\cite{basciftci} and, for the pattern-enumeration model, 20--25 candidate sites with 10--15 zones that select the
-distribution ($2^{10}$--$2^{15}$ patterns) in minutes to two hours, with 17 zones solved partly and 20 not at all in
-ten hours \cite{fl2025}. The models differ from \eqref{eq:F}, so Section~\ref{sec:results} is a comparison of scale
-and structure, not of methods on common instances: there every one of 25--50 sites influences the probabilities, and
-the sparse 500-site instances have about ten influencing sites. The lifting of Section~\ref{sec:linked} is the mixed-binary
-reformulation--linearization of Adams and Sherali \cite{adams-sherali} on the dual side of the recourse; the
-in-out stabilization is that of Ben-Ameur and Neto \cite{benameur}.
-
-
 
 \section{Conclusion}
 
-A decision-dependent probability does not have to be relaxed through global bounds on the recourse. Written as a
-posiform, each of its terms multiplies a recourse LP by a binary variable, which is again a recourse LP at a scaled
-right-hand side, and the shared dual polyhedron turns every dual vertex into a cut that is linear in the lifted
-variables. The resulting LP is nearly tight at the root, decomposes by scenario with closed-form blocks, and its cuts
-survive the whole branch-and-bound tree. On 25 instances with 25 to 50 sites it proves optimality in minutes
-where the McCormick master in the same tree code does not finish in hours, and $1.6$--$13\times$ faster than the
-McCormick master inside a full MIP solver. The fair McCormick
-baseline, with recourse bounds recomputed at every node, is competitive up to 35 sites and then falls behind by a
-factor that doubles every five sites, because its root gap is unchanged. The limit of the method is the same quantity
-seen from the other side: on instances where the linking rows are vacuous ($b_s = 0$) or with 200 customers, the root
-gap is in the percent range, the tree grows to thousands of nodes, and at 25--30 sites the cheaper McCormick node is
-competitive again (Tables~\ref{tab:bpos0} and~\ref{tab:msens}).
+A decision-dependent probability does not have to be relaxed through global bounds on the recourse. The level-1 RLT
+relaxation of the Benders cuts is the standard alternative, and on the dual side of the recourse it costs no copy of
+the recourse: written as a posiform, each term of the probability multiplies a recourse LP by a binary variable, which
+is again a recourse LP at a scaled right-hand side, and the shared dual polyhedron turns every dual vertex into a cut
+that is linear in the lifted variables. The resulting LP dominates the McCormick relaxation, is nearly tight at the
+root, decomposes by scenario with closed-form blocks, and its cuts survive the whole branch-and-bound tree. The
+computational answer is that the strong relaxation pays, provided it is computed by the decomposition:
+on 25 instances with 25 to 50 sites the decomposed branch-and-cut proves optimality in 4 s to 12 min, while the
+McCormick model with lazy Benders cuts inside SCIP, the standard exact method, is as fast or faster up to 35 sites but
+needs $10^5$--$10^6$ nodes at 40--50 sites and leaves one 50-site instance unproven after four hours,
+and the same McCormick model in our tree code, with recourse bounds recomputed at every node, falls behind by a factor
+that doubles every five sites because its root gap is unchanged. The linked relaxation inside SCIP has the small tree
+and not the cheap node: tens to hundreds of nodes, and 3--19 times the decomposed solver's time at 50 sites. The
+limit of the method is the same quantity seen from the other side. Where the lifted root gap is in the percent range,
+or the McCormick gap is not, the cheap McCormick node in a modern solver wins: with vacuous linking rows ($b_s = 0$),
+with 50--200 customers, with weak or sparse influence, \textsc{MC-B} inside SCIP is as fast as the decomposed solver
+or faster, by up to an order of magnitude (Tables~\ref{tab:sens}, \ref{tab:bpos0}, \ref{tab:msens}
+and~\ref{tab:sparse}). The regime of the method is dense, strong influence with a tenth-of-a-percent lifted gap
+against a several-percent McCormick gap, and there it is the only one of the three that scales past 40 sites:
+at 75 and 100 sites it proves four of six instances and bounds the other two to 0.03--0.06\%, while the McCormick
+tree in SCIP outgrows the machine's memory at a gap above one percent (Table~\ref{tab:dense}).
 
 The affine probability model is a modelling choice with limits: the influence of the sites is additive and must
 remain a probability at every configuration, so it cannot express saturation or thresholds, which the conditional
@@ -871,9 +994,76 @@ distributions of \cite{fl2025} can. The construction does not depend on affinity
 in $y$: a multilinear $p_s$, which is every function of binary $y$, has a posiform in products of literals, each
 product times $Q_s(y)$ is again the recourse LP at a right-hand side affine in the corresponding higher-order lifted
 variable, and the same dual vertices give the cuts, at the price of level-$k$ RLT lifting. We have not pursued this.
-The quadratic lifting bounds dense instances
-near 100 sites on a laptop; with sparse influence, the realistic structure at that scale, the same solver proves
+On a laptop the quadratic lifting proves dense 75-site instances in 38--82 minutes and 100-site instances in
+under three hours or to a few hundredths of a percent in four, where the McCormick tree in SCIP holds a million nodes
+and a gap above one percent; with sparse influence, the realistic structure at that scale, the same solver proves
 500-site instances in minutes.
+
+\appendix
+
+\section{Subgradient of the scenario block}\label{app:grad}
+
+Let $k_0$, $k^+_j$, $k^-_j$ be the indices attaining the maxima in \eqref{eq:levels} (a level equal to $0$ has
+gradient $0$), and let $j^*$ attain $\max_j L^+_j+L^-_j$. Ties, among the $j$ or between $L_0$ and
+$L^+_{j^*}+L^-_{j^*}$, are exactly the points where $\varphi_s$ is not differentiable; any choice of the active piece
+gives an element of the subdifferential of a pointwise maximum of convex functions, and the optimality cut of
+Section~\ref{sec:decomp} is valid for any element of it. With $Y_{jj} = y_j$ and $Y_{jl}$ stored once for $j<l$, the
+gradients of the three levels are, writing $\partial_{y_l}$ and $\partial_{Y_{jl}}$ for the coordinates,
+\begin{equation}\label{eq:grad}
+\begin{aligned}
+\nabla L_0:\ & \partial_{y_l} = -g_{k_0,l}\quad(\text{all } l);\\
+\nabla L^+_j:\ & \partial_{y_j} = \ad_{k^+_j} - g_{k^+_j,j},\qquad \partial_{Y_{jl}} = -g_{k^+_j,l}\quad (l\ne j);\\
+\nabla L^-_j:\ & \partial_{y_j} = -\ad_{k^-_j},\qquad \partial_{y_l} = -g_{k^-_j,l}\quad (l\ne j),\qquad \partial_{Y_{jl}} = +g_{k^-_j,l}\quad (l\ne j),
+\end{aligned}
+\end{equation}
+where $\partial_{Y_{jl}}$ is the derivative with respect to the stored pair $Y_{\min(j,l)\max(j,l)}$, contributions of
+rows $j$ and $l$ to the same stored pair add, and the diagonal $Y_{jj} = y_j$ has been folded into $\partial_{y_j}$:
+in $L^+_j$ the term $-g_{k,j}Y_{jj}$ contributes $-g_{k,j}$ to $\partial_{y_j}$, in $L^-_j$ the term
+$-g_{k,j}(y_j - Y_{jj})$ vanishes. The subgradient of $\varphi_s$ is then
+\begin{equation}\label{eq:subgrad}
+\gamma_s = \bpos_s\,\nabla \theta^*_s + \sum_{a_{sj}>0}a_{sj}\nabla L^+_j + \sum_{a_{sj}<0}|a_{sj}|\nabla L^-_j,\qquad
+\nabla \theta^*_s = \begin{cases}\nabla L_0 & \text{if } \theta^*_s = L_0,\\ \nabla L^+_{j^*}+\nabla L^-_{j^*} & \text{otherwise.}\end{cases}
+\end{equation}
+
+\section{Implementation notes}\label{app:impl}
+
+\paragraph{Stabilization.} Plain Kelley steps oscillate on the master of Section~\ref{sec:decomp}. Cuts are
+generated at the in-out point $z = \lambda x + (1-\lambda)c$ \cite{benameur}, where $x$ is the master solution, $c$
+the center (best point so far) and $\lambda = 0.2$; if the cut at $z$ does not cut off $x$ a Kelley step at $x$
+follows. The center persists across nodes of the tree, projected onto the new box and the McCormick set, so each node
+starts from a point already near-optimal for its parent. Cut rows that have been basic and slack for more than five
+consecutive solves are deleted, which keeps the master at 1,000--4,000 rows. Each solve is a warm dual simplex from
+the previous basis with devex pricing (HiGHS 1.15.1); the solver state is reset before every solve, which costs
+nothing measurable and avoids a rare stall of warm re-solves. At the root the bound is first computed to a loose
+tolerance $10^{-4}$ and tightened to $10^{-6}$ only once separation finds nothing.
+
+\paragraph{Why fractional nodes do not separate.} New dual vertices are separated only at the root (every factor,
+$S(1+2n)$ LPs per round) and at integer leaves ($S$ LPs). On the 15 instances of seeds 1--3 in Table~\ref{tab:main}
+the root generates 9,200 to 46,100 vertices per instance and the whole tree adds 0 to 19 more; on nine instances the
+tree adds at most one. The root pool is in practice complete for the tree because the lifted cuts of every factor at
+the converged root point already contain the vertices that are optimal in the neighbourhood the tree explores
+(Remark~\ref{rem:cond}), and any vertex still missing at an integer leaf is caught there before the leaf can become
+an incumbent. Separating at fractional nodes would cost $S(1+2n)$ LPs per node for cuts the root has already found.
+
+\paragraph{Lazy McCormick rows.} The McCormick rows of \eqref{eq:c2l} can be added only when violated, like the
+lifted cuts. On the 50-site instance of seed 2 this takes the run from 277 s and 87 nodes to 226 s and 65 nodes with
+the same optimum and the same final row count ($\approx$3,800); on a sparse 40-site instance the row count falls from
+986 to 899 at equal time. The rows are cheap and mostly tight, so the gain is modest and the option is off in every
+reported run.
+
+\paragraph{Node-local McCormick bounds.} A child changes one side of its parent's box, so one of $Q_s(u)$, $Q_s(\ell)$
+is inherited and $S$ recourse LPs are solved per node; the four envelope rows of every $(s,j)$ are rewritten with the
+node constants before the node LP is solved.
+
+\paragraph{SCIP constraint handler.} The lazy cuts of Table~\ref{tab:scip} are implemented as one constraint handler
+with enforcement and check priorities below the integrality handler, so that it is called on LP solutions that are
+integral in $y$ (enforcement) and on every candidate primal solution (check), and with a separation callback at
+frequency 1 for fractional LP solutions. Violated cuts are added as global, non-removable LP rows. The handler
+locks $y$ in both directions and the epigraph variables downwards, so SCIP's dual presolve reductions remain valid.
+The violation tolerance is $10^{-6}$ relative, the gap limit $10^{-6}$ relative, all other parameters default. For
+the linked master the integral case needs only the $S$ recourse LPs at $\hat y$: the vertex optimal there gives the
+rows \eqref{eq:cutp}--\eqref{eq:cutm} of every factor, which make the relaxation exact at $\hat y$
+(Proposition~\ref{prop:exact}).
 
 \section*{Declaration on the use of AI assistance}
 
@@ -886,15 +1076,22 @@ content, verified the proofs and the reported numbers against the solver's outpu
 the content of the publication. The source code, the instances and the result files that support every number in
 the paper are provided with it.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
 \bibitem{adams-sherali} W.~P.~Adams and H.~D.~Sherali. Linearization strategies for a class of zero-one mixed
 integer programming problems. \emph{Operations Research} 38(2):217--226, 1990.
 \bibitem{ahmed} S.~Ahmed. \emph{Strategic planning under uncertainty: stochastic integer programming approaches.}
 PhD thesis, University of Illinois at Urbana-Champaign, 2000.
+\bibitem{balas} E.~Balas, S.~Ceria and G.~Cornu\'ejols. A lift-and-project cutting plane algorithm for mixed 0--1
+programs. \emph{Mathematical Programming} 58:295--324, 1993.
 \bibitem{basciftci} B.~Basciftci, S.~Ahmed and S.~Shen. Distributionally robust facility location problem under
 decision-dependent stochastic demand. \emph{European Journal of Operational Research} 292(2):548--561, 2021.
 \bibitem{benameur} W.~Ben-Ameur and J.~Neto. Acceleration of cutting-plane and column generation algorithms:
 applications to network design. \emph{Networks} 49(1):3--17, 2007.
+\bibitem{benders} J.~F.~Benders. Partitioning procedures for solving mixed-variables programming problems.
+\emph{Numerische Mathematik} 4:238--252, 1962.
+\bibitem{scip} S.~Bolusani, M.~Besan\c{c}on, K.~Bestuzheva, A.~Chmiela, J.~Dion\'isio, T.~Donkiewicz,
+J.~van Doornmalen, L.~Eifler, M.~Ghannam, A.~Gleixner, et al. The SCIP Optimization Suite 9.0. Technical report,
+Zuse Institute Berlin, 2024. arXiv:2402.17702. Version 10.0.3 used.
 \bibitem{dupacova} J.~Dupa\v{c}ov\'a. Optimization under exogenous and endogenous uncertainty. In \emph{Proceedings
 of MME 2006}. \url{https://www2.karlin.mff.cuni.cz/~kopa/papers/MME06sty.pdf}
 \bibitem{fl2025} G.~Pantuso. Solution of stochastic facility location problems with combinatorially many
@@ -903,8 +1100,15 @@ decision-dependent distributions. \emph{Journal of Combinatorial Optimization}, 
 programs with recourse. \emph{Computational Management Science} 15:369--395, 2018.
 \bibitem{highs} Q.~Huangfu and J.~A.~J.~Hall. Parallelizing the dual revised simplex method. \emph{Mathematical
 Programming Computation} 10:119--142, 2018.
+\bibitem{mccormick} G.~P.~McCormick. Computability of global solutions to factorable nonconvex programs: Part I.
+Convex underestimating problems. \emph{Mathematical Programming} 10:147--175, 1976.
 \bibitem{pantuso} G.~Pantuso and M.~Hewitt. The L-shaped method for stochastic programs with decision-dependent
 uncertainty. \emph{Mathematical Programming}, 2025. doi:10.1007/s10107-025-02246-9.
+\bibitem{rahmaniani} R.~Rahmaniani, T.~G.~Crainic, M.~Gendreau and W.~Rei. The Benders decomposition algorithm: a
+literature review. \emph{European Journal of Operational Research} 259(3):801--817, 2017.
+\bibitem{sherali-adams} H.~D.~Sherali and W.~P.~Adams. A hierarchy of relaxations between the continuous and convex
+hull representations for zero-one programming problems. \emph{SIAM Journal on Discrete Mathematics} 3(3):411--430,
+1990.
 \end{thebibliography}
 
 \end{document}

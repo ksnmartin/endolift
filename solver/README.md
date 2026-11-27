@@ -12,18 +12,21 @@ built statically into the tree. First configure downloads it; later builds are c
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j
 
-Use `-DHIGHS_SOURCE_DIR=/path/to/HiGHS` for a local checkout (offline builds, patches).
+Use `-DHIGHS_SOURCE_DIR=/path/to/HiGHS` for a local checkout (offline builds, patches). SCIP is optional: if
+`find_package(SCIP)` succeeds (Homebrew `brew install scip`, or `-DSCIP_DIR=<dir with scip-config.cmake>`) the two
+lazy-constraint baselines `--master mcb-scip` and `--master c2l-scip` are compiled in; `-DENDOG_WITH_SCIP=OFF` skips
+them.
 
 ## Run
 
     ./build/endog --n 50 --S 20 --seed 1 --workers 4 --wall 14400 --out ../experiments/solver/n50.csv -v     # generate and solve
     ./build/endog --inst instances/n25_s1.txt --workers 3                                       # solve an instance file
-
-Flags: `--master dec|mcb|mcb-dyn|mcb-mip` (decomposed linked master, static McCormick, node-local McCormick, all
-sharing the tree code; static McCormick inside the HiGHS MIP solver), `--unlinked` (dec without linking rows),
-`--mip-time sec` (per MIP solve, 1800), `--n --m --S --seed --endo strong|weak --strength --density --fmult --rng pcg64|mt`
+Flags: `--master dec|mcb|mcb-dyn|mcb-scip|c2l-scip` (decomposed linked master, static McCormick and
+node-local McCormick sharing the tree code; McCormick and the monolithic linked master inside SCIP with lazy
+cuts, built when SCIP is found), `--no-frac-sep` (SCIP masters: cut off integral points only), `--unlinked` (dec without linking rows),
+`--n --m --S --seed --endo strong|weak --strength --density --fmult --rng pcg64|mt`
 (generator), `--gen-only` (write `--save-inst` and exit), `--workers T` (threads
-for the recourse LPs), `--wall sec`, `--tol`, `--node-tol` (1e-5), `--root-loose` (1e-4), `--max-age` (5), `--lam`
+for the recourse LPs), `--wall sec`, `--mem MB` (SCIP masters: memory limit), `--tol`, `--node-tol` (1e-5), `--root-loose` (1e-4), `--max-age` (5), `--lam`
 (0.2), `--sparse` (sparse influence lifting), `--lazy-mc`, `--no-heur`, `--root-only`, `--out file.csv` (appends one
 row), `--save-inst file`, `-v`.
 
@@ -41,6 +44,7 @@ solves the table instances and checks the optima against `instances/reference_op
 - `src/decomp.*`    decomposed node bound: in-out stabilized multicut master over (y, Yp, theta) with cut aging
 - `src/bnc.*`       root cut loop, best-first tree, threaded lifted-cut separation, rounding heuristic, CSV stats
 - `src/mcb.*`       McCormick masters (static and node-local bounds) on the same tree
+- `src/scip_masters.*`  the McCormick and linked masters as lazy-constraint MILPs in SCIP
 - `src/main.cpp`    CLI
 
 ## MPI node-parallel tree

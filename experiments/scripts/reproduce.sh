@@ -11,10 +11,10 @@
 #   experiments/scripts/reproduce.sh sensitivity    Table 3, decomposed + node-local McCormick  (~4 h)
 #   experiments/scripts/reproduce.sh sparse         Table 6, 100/200/500 sites                  (~3 h incl. the m=100 run)
 #   experiments/scripts/reproduce.sh unlinked       Table 1 unlinked column (root only, seeds 1-3)   (~10 min)
-#   experiments/scripts/reproduce.sh mip            "McCormick inside a full MIP solver" paragraph  (~40 min)
 #   experiments/scripts/reproduce.sh bpos0          b_s = 0 variant (referee 4): roots + trees        (~3 h)
 #   experiments/scripts/reproduce.sh seedc2l        node-local McCormick seeded with the linked pool  (~2 h)
 #   experiments/scripts/reproduce.sh msens          sensitivity in m, 30 sites, m = 15..200           (~2 h)
+#   experiments/scripts/reproduce.sh dense          dense 75/100 sites: dec seeds 1-3, mcb-scip seed 1    (~1 day)
 #   experiments/scripts/reproduce.sh tables         regenerate Table 2 and compile the paper
 #   experiments/scripts/reproduce.sh all
 #
@@ -103,15 +103,6 @@ stage_unlinked() {
   echo DONE >> $LOG
 }
 
-stage_mip() {
-  LOG=$OUT/mip_rerun.log; : > $LOG
-  for n in 30 40; do for s in 1 2 3; do
-    echo "=== mcb-mip n$n s$s wall 7200 mip-time 1800" >> $LOG
-    $ENDOG --master mcb-mip --inst instances/n${n}_s${s}.txt --workers $W --wall 7200 --mip-time 1800 --out $OUT/mip_rerun.csv 2>&1 | last >> $LOG
-  done; done
-  echo DONE >> $LOG
-}
-
 stage_bpos0() {
   LOG=$OUT/bpos0_rerun.log; : > $LOG
   for n in 25 30 35 40; do for s in 1 2 3; do
@@ -148,6 +139,48 @@ stage_msens() {
   echo DONE >> $LOG
 }
 
+stage_scip() {
+  # The two masters inside SCIP with the cuts as lazy constraints (constraint handler, separation at every LP solution).
+  # SCIP single-threaded, $W threads for the recourse LPs, the walls of Table 2. mcb-scip seeds 1-3 at every size, then
+  # c2l-scip seeds 1-3, then mcb-scip seeds 4-5.
+  LOG=$OUT/scip.log; : > $LOG
+  run() { echo "=== $1 n$2 s$3 wall $4" >> $LOG; $ENDOG --master $1 --inst instances/n$2_s$3.txt --workers $W --wall $4 --out $OUT/scip.csv 2>&1 | last >> $LOG; }
+  for n in 25 30 35 40; do for s in 1 2 3; do run mcb-scip $n $s 7200; done; done
+  for s in 1 2 3; do run mcb-scip 50 $s 14400; done
+  for n in 25 30 35 40; do for s in 1 2 3; do run c2l-scip $n $s 7200; done; done
+  for s in 1 2 3; do run c2l-scip 50 $s 14400; done
+  for n in 25 30 35 40; do for s in 4 5; do run mcb-scip $n $s 7200; done; done
+  for s in 4 5; do run mcb-scip 50 $s 14400; done
+  echo DONE >> $LOG
+}
+
+stage_scip2() {
+  # MC-B inside SCIP on the sensitivity, b_s = 0, customer-count and sparse-influence instances (the generated cgen_* files
+  # of the stages above must exist), same walls as the decomposed runs of those tables.
+  LOG=$OUT/scip2.log; : > $LOG
+  run() { echo "=== $1 $2 wall $3" >> $LOG; $ENDOG --master $1 --inst instances/$2 --workers $W --wall $3 --out $OUT/scip2.csv 2>&1 | last >> $LOG; }
+  for s in 1 2 3; do run mcb-scip cgen_n30_S50_s$s.txt 3600; run mcb-scip cgen_n30_S100_s$s.txt 3600; run mcb-scip cgen_n30_weak_s$s.txt 3600; done
+  for n in 25 30 35 40; do for s in 1 2 3; do run mcb-scip cgen_n${n}_bpos0_s$s.txt 3600; done; done
+  for m in 15 50 100 200; do for s in 1 2 3; do run mcb-scip cgen_n30_m${m}_s$s.txt 3600; done; done
+  for s in 1 2 3; do run mcb-scip cgen_n100_den01_s$s.txt 7200; run mcb-scip cgen_n200_den005_s$s.txt 7200; run mcb-scip cgen_n500_den002_s$s.txt 7200; done
+  run mcb-scip cgen_n500_m100_den002_s1.txt 7200
+  echo DONE >> $LOG
+}
+
+stage_dense() {
+  # Dense instances past the main table (paper Table "dense", generated between the TAB6 markers): the decomposed
+  # solver on 75 and 100 sites, seeds 1-3, and MC-B inside SCIP on seed 1 of each, all with the 14,400 s wall. The
+  # SCIP tree outgrows a 16 GB laptop at these sizes (25 GB after 2.5 h at 75 sites), so SCIP gets a 10 GB memory
+  # limit (--mem); the paper's 75-site SCIP row was run without it and interrupted by hand at 8,923 s.
+  LOG=$OUT/dense_big.log; : > $LOG
+  run() { echo "=== $1 n$2 s$3 wall $4" >> $LOG; $ENDOG --master $1 --n $2 --S 20 --seed $3 --workers $W --wall $4 ${5:-} --out $OUT/dense_big.csv -v 2>&1 | last >> $LOG; }
+  for s in 1 2 3; do run dec 75 $s 14400; done
+  for s in 1 2 3; do run dec 100 $s 14400; done
+  run mcb-scip 75 1 14400 "--mem 10000"
+  run mcb-scip 100 1 14400 "--mem 10000"
+  echo DONE >> $LOG
+}
+
 stage_tables() {
   cd "$ROOT" && $SOLVER/build/make_tables "$ROOT" > /dev/null && (cd paper && tectonic main.tex) && echo "paper/main.pdf rebuilt"
 }
@@ -160,11 +193,13 @@ case "${1:-all}" in
   sensitivity) stage_sensitivity ;;
   sparse) stage_sparse ;;
   unlinked) stage_unlinked ;;
-  mip) stage_mip ;;
   bpos0) stage_bpos0 ;;
   seedc2l) stage_seedc2l ;;
   msens) stage_msens ;;
+  scip) stage_scip ;;
+  scip2) stage_scip2 ;;
+  dense) stage_dense ;;
   tables) stage_tables ;;
-  all) stage_instances; stage_decomposed; stage_mccormick; stage_mpi; stage_sensitivity; stage_sparse; stage_unlinked; stage_mip; stage_bpos0; stage_seedc2l; stage_msens; stage_tables ;;
+  all) stage_instances; stage_decomposed; stage_mccormick; stage_mpi; stage_sensitivity; stage_sparse; stage_unlinked; stage_bpos0; stage_seedc2l; stage_msens; stage_scip; stage_scip2; stage_dense; stage_tables ;;
   *) echo "unknown stage $1"; exit 2 ;;
 esac

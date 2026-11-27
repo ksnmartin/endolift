@@ -10,9 +10,3 @@
 
 // init: an initial pool of dual vertices (e.g. the converged root pool of the linked master, --seed-c2l); may be null.
 BncStats branch_and_cut_mcb(const Instance& inst, const BncOptions& opt, bool node_local, const CutPool* init = nullptr);
-
-// MC-B inside a full MIP solver: the static McCormick master, seeded with the cut pool of its converged root LP, is
-// handed to the HiGHS MIP solver with y integer; the integer point is separated with S recourse LPs, the new Benders
-// rows are appended and the MIP re-solved (no lazy-constraint callback in HiGHS: every round is a fresh MIP solve,
-// opt.mip_time seconds each). Proven when the MIP is optimal and its integer point has no violated cut.
-BncStats mcb_mip_loop(const Instance& inst, const BncOptions& opt);

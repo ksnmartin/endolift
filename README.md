@@ -96,14 +96,15 @@ children; the node bound recorded is the master LP value.
            branch on the most fractional y_j.  Proven when the heap is empty.
 
 Separation solves one warm-started dual recourse LP per scenario in a thread pool (`--workers`). The same tree code
-runs three masters (`--master`):
+runs the first three masters (`--master`); the last two hand the model to SCIP (built when CMake finds SCIP, §4.2):
 
 | master | relaxation | per-node cost |
 |---|---|---|
 | `dec` | linked lifted-cut master via scenario decomposition (the paper's method) | master LP + `S` recourse LPs |
 | `mcb` | McCormick envelope with static bounds `[Q_s(1), pen Σ d_s]` + Benders cuts (Basciftci et al.) | master LP + `S` recourse LPs |
 | `mcb-dyn` | McCormick with **node-local** bounds `[Q_s(u), Q_s(l)]` for the node box `l ≤ y ≤ u`, one side inherited from the parent | master LP + `2S` recourse LPs |
-| `mcb-mip` | static McCormick master handed to the HiGHS MIP solver each round, integer point separated, cuts appended (the "full MIP solver" baseline) | one MIP solve + `S` recourse LPs per round |
+| `mcb-scip` | the static McCormick master inside SCIP, Benders cuts as lazy constraints (constraint handler: separation at every LP solution, enforcement at integral ones, check of candidate solutions); the standard exact method and the paper's main baseline | SCIP node + `S` recourse LPs per separation |
+| `c2l-scip` | the monolithic linked master C2L inside SCIP, lifted cuts as lazy constraints (`S(1+2n)` recourse LPs at a fractional point, `S` at an integral one); the same relaxation as `dec`, computed by the MIP solver instead of the decomposition | SCIP node + the recourse LPs |
 
 `--unlinked` with `--master dec` drops the linking rows (the C2R ablation of Table 1).
 
@@ -152,7 +153,8 @@ runs three masters (`--master`):
 
 Everything is built from source into the repository tree. The only things installed on the machine are a C++
 compiler, CMake and git; HiGHS and Open MPI are downloaded and compiled by the build itself, so no package-manager
-binaries enter the solver stack.
+binaries enter the solver stack. The one exception is optional: the two SCIP baselines of the paper (`--master
+mcb-scip`, `--master c2l-scip`) link against an installed SCIP and are compiled in only when CMake finds one.
 
 ### 4.1 What you need
 
@@ -162,6 +164,7 @@ binaries enter the solver stack.
 | CMake ≥ 3.24 | the build; `FetchContent` for HiGHS | CMake 4.4 |
 | git and network access on the first configure | fetches HiGHS v1.15.1 (~50 MB) | — |
 | POSIX shell, `curl`, `shasum`, `tar`, `make` (optional) | `get_openmpi.sh` downloads, checks and builds Open MPI 5.0.11 | macOS built-ins |
+| SCIP ≥ 9 (optional; Apache-2.0) | the lazy-constraint baselines `mcb-scip` and `c2l-scip`; `brew install scip` on macOS, or any build with `scip-config.cmake` (`-DSCIP_DIR=…`) | SCIP 10.0.3 (Homebrew) |
 | `tectonic` (optional) | compiles `paper/main.tex`; it fetches the LaTeX packages it needs on first run | Tectonic 0.17 |
 | 8 cores, 16 GB | the paper's timings; the solver runs on fewer cores, `--workers` sets the thread count | Apple silicon laptop |
 
@@ -180,7 +183,10 @@ This produces `build/endog` (the solver and generator) and `build/make_tables` (
     ./build/endog --n 25 --seed 2 --gen-only --save-inst /tmp/i.txt   # regenerates instances/n25_s2.txt from the seed
 
 `-DHIGHS_SOURCE_DIR=/path/to/HiGHS` builds from a local HiGHS checkout (offline machines); `-DHIGHS_GIT_TAG` pins
-another tag, but the paper's numbers are with v1.15.1 and a different HiGHS can change node counts.
+another tag, but the paper's numbers are with v1.15.1 and a different HiGHS can change node counts. The configure
+step prints `SCIP found: mcb-scip and c2l-scip will be built` when it has located SCIP (Homebrew's prefix is searched;
+otherwise pass `-DSCIP_DIR=<directory containing scip-config.cmake>`), and `SCIP not found: ... skipped` otherwise;
+everything else builds either way. `-DENDOG_WITH_SCIP=OFF` disables the search.
 
 ### 4.3 MPI tree (optional)
 
@@ -226,7 +232,7 @@ friends); the master is chosen with `--master`; the run ends with one summary li
 
     ./build/endog --inst instances/n25_s1.txt --workers 8                        # decomposed linked master (default), 8 threads
     ./build/endog --inst instances/n40_s2.txt --master mcb-dyn --workers 8 --wall 7200 --out ../experiments/solver/x.csv
-    ./build/endog --inst instances/n30_s1.txt --master mcb-mip --workers 8 --wall 7200 --mip-time 1800
+    ./build/endog --inst instances/n30_s1.txt --master mcb-scip --workers 8 --wall 7200
     ./build/endog --n 100 --density 0.1 --seed 1 --rng mt --sparse --workers 8 -v   # generate a sparse instance and solve it
     ./build/endog --n 30 --seed 4 --gen-only --save-inst instances/mine.txt          # generate only (this is instances/n30_s4.txt)
     third_party/openmpi/bin/mpirun --mca mpi_yield_when_idle 1 -np 8 ./build/endog_mpi \
@@ -240,12 +246,13 @@ friends); the master is chosen with `--master`; the run ends with one summary li
 | `--rng pcg64\|mt` | generator stream: `pcg64` reproduces the table instances `n*_s*.txt` (names `gen_*`), `mt` the `cgen_*` files | pcg64 |
 | `--bpos0` | generator, strong endogeneity only: the high-demand scenarios get base mass 0, so their linking rows are vacuous (Table 4) | off |
 | `--gen-only` | write the instance with `--save-inst` and exit without solving | off |
-| `--master dec\|mcb\|mcb-dyn\|mcb-mip` | decomposed linked master; static McCormick; node-local McCormick; static McCormick inside the HiGHS MIP solver (cut loop) | dec |
+| `--master dec\|mcb\|mcb-dyn\|mcb-scip\|c2l-scip` | decomposed linked master; static McCormick; node-local McCormick; McCormick inside SCIP with lazy Benders cuts; the monolithic linked master inside SCIP with lazy lifted cuts | dec |
+| `--no-frac-sep` | `mcb-scip`/`c2l-scip` only: separate at integral LP solutions only, not at fractional ones | off |
 | `--unlinked` | `dec` without the linking rows (the C2R model of Table 1) | off |
 | `--seed-c2l` | `mcb`/`mcb-dyn` only: start the McCormick master from the converged linked root pool | off |
-| `--mip-time sec` | `mcb-mip` only: HiGHS time limit per MIP solve | 1800 |
 | `--workers T` | threads for the recourse LPs (separation, node-local bounds, heuristic) | 1 |
 | `--wall sec` | wall-clock limit; the run reports `NOT PROVEN` with the bound reached | none |
+| `--mem MB` | SCIP masters only: SCIP memory limit (`limits/memory`); the McCormick tree outgrows a 16 GB laptop at 75+ sites | none |
 | `--tol x` | optimality tolerance on the absolute gap | 1e-6 |
 | `--node-tol x`, `--root-loose x` | stopping tolerance of the node cutting-plane loop; loose tolerance of the first root phase (0 disables) | 1e-5, 1e-4 |
 | `--max-age k`, `--lam x` | delete master rows slack for k solves; in-out stabilisation weight | 5, 0.2 |
@@ -260,7 +267,7 @@ flags above; it needs at least two ranks (one coordinator). The `--mca mpi_yield
 laptop: without it the idle worker ranks slow the root computation by half.
 
 The last output line summarises the run and starts with the master's tag (`dec-cpp`, `c2r-cpp` for `--unlinked`,
-`mcb-cpp`, `mcbdyn-cpp`, `mcbmip-cpp`):
+`mcb-cpp`, `mcbdyn-cpp`, `mcbscip-cpp`, `c2lscip-cpp`; the SCIP tags end in `int-cpp` with `--no-frac-sep`):
 
     dec-cpp: OPT 82.708614 lb 82.708614 proven  open 42/50  root gap 0.10% (12 it, 35s)  nodes 125  lps 981  sep LPs 26400  lp 341s sep 48s  total 394s  rows 3961 (max 4031, deleted 20714)
 
@@ -289,28 +296,28 @@ All runs were made on an idle 8-core, 16 GB laptop, 8 threads, walls 7,200 s at 
 | paper table | stage | what it runs | time |
 |---|---|---|---|
 | instances | `reproduce.sh instances` | regenerates `n{25..50}_s{1..5}.txt` with `--n N --seed s --gen-only` and checks them against the committed files | 1 min |
-| Table 2, decomposed columns | `reproduce.sh decomposed` | `--master dec`, 25 instances | ~1 h |
-| Table 2, McCormick columns | `reproduce.sh mccormick` | `--master mcb-dyn` on seeds 1–5, `--master mcb` on seeds 1–3 | 3–4 days (most runs hit the wall) |
-| Table 7, MPI | `reproduce.sh mpi` | single rank vs `mpirun -np 8 … --root-workers 8` at 40 and 50 sites | ~1 h |
-| Table 3, sensitivity | `reproduce.sh sensitivity` | generates `cgen_n30_{S50,S100,weak}_s{1,2,3}`, runs `dec` and `mcb-dyn` with wall 3,600 s | ~4 h |
-| Table 8, sparse influence | `reproduce.sh sparse` | generates `cgen_n{100,200,500}` at density 0.1/0.05/0.02, runs `dec --sparse` | ~3 h |
+| Table 3, decomposed columns | `reproduce.sh decomposed` | `--master dec`, 25 instances | ~1 h |
+| Table 3, McCormick columns | `reproduce.sh mccormick` | `--master mcb-dyn` on seeds 1–5, `--master mcb` on seeds 1–3 | 3–4 days (most runs hit the wall) |
+| Table 8, MPI | `reproduce.sh mpi` | single rank vs `mpirun -np 8 … --root-workers 8` at 40 and 50 sites | ~1 h |
+| Table 4, sensitivity | `reproduce.sh sensitivity` | generates `cgen_n30_{S50,S100,weak}_s{1,2,3}`, runs `dec` and `mcb-dyn` with wall 3,600 s | ~4 h |
+| Table 9, sparse influence | `reproduce.sh sparse` | generates `cgen_n{100,200,500}` at density 0.1/0.05/0.02, runs `dec --sparse` | ~3 h |
 | Table 1, unlinked column | `reproduce.sh unlinked` | `--master dec --unlinked --root-only` on seeds 1–3 | 10 min |
-| "McCormick inside a full MIP solver" | `reproduce.sh mip` | `--master mcb-mip --wall 7200 --mip-time 1800` on the 30- and 40-site seeds 1–3 | ~40 min |
-| Table 4, b_s = 0 variant | `reproduce.sh bpos0` | generates `cgen_n{25..40}_bpos0_s{1,2,3}`, roots of all three masters, `dec` trees, `mcb-dyn` trees at 25–30 | ~3 h |
+| Table 2, SCIP baselines | `reproduce.sh scip` | `--master mcb-scip` on seeds 1–5, `--master c2l-scip` on seeds 1–3, paper walls | ~1 day |
+| Table 5, b_s = 0 variant | `reproduce.sh bpos0` | generates `cgen_n{25..40}_bpos0_s{1,2,3}`, roots of all three masters, `dec` trees, `mcb-dyn` trees at 25–30 | ~3 h |
 | seeded McCormick sentence | `reproduce.sh seedc2l` | `--master mcb-dyn --seed-c2l` on the 25–35 seeds 1–3 | ~2 h |
-| Table 5, customers | `reproduce.sh msens` | generates `cgen_n30_m{15,50,100,200}_s{1,2,3}`, `dec` with wall 3,600 s | ~2 h |
-| Tables 1, 2, 4, 5 → `main.tex` | `reproduce.sh tables` | `solver/build/make_tables` then `tectonic` | 1 min |
+| Table 6, customers | `reproduce.sh msens` | generates `cgen_n30_m{15,50,100,200}_s{1,2,3}`, `dec` with wall 3,600 s | ~2 h |
+| dense 75/100 sites | `reproduce.sh dense` | `--master dec` on 75 and 100 sites seeds 1–3, `--master mcb-scip --mem 10000` on seed 1 of each, wall 14,400 s | ~1 day |
+| Tables 1–6 → `main.tex` | `reproduce.sh tables` | `solver/build/make_tables` then `tectonic` | 1 min |
 
 Run `caffeinate -i -s experiments/scripts/reproduce.sh all` on macOS to keep the machine awake; the stages are
 independent, so run them one at a time if the machine is shared. `make_tables` reads the committed CSV names
-(`mcb_cpp.csv`, `extra_seeds.csv`, …); to build Table 2 from a fresh rerun, point its `load(...)` lines at the new
+(`mcb_cpp.csv`, `extra_seeds.csv`, …); to build Table 3 from a fresh rerun, point its `load(...)` lines at the new
 files (`decomposed.csv`, `mccormick.csv`). Expect ~10 % timing noise between runs and small node-count differences
 when the machine is not idle; optima and root gaps are deterministic.
 
 Every number in the paper comes from this code, and every instance is reproduced by it from the seed: the table
 instances by the default PCG64 stream of `nprng.h`, the `cgen_*` instances by `--rng mt`.
-The dense 100-site runs (`experiments/solver/n100_s*.log`, laptop limit, not in a table) are
-`./build/endog --inst instances/n100_s1.txt --workers 8 --wall 14400 -v` and the MPI variant with `-np 8`.
+The dense 75- and 100-site runs of the paper's dense table are `reproduce.sh dense` (`experiments/solver/dense_big.csv`).
 
 ## 7. Results at a glance (from the paper)
 
@@ -319,6 +326,12 @@ The dense 100-site runs (`experiments/solver/n100_s*.log`, laptop limit, not in 
 | decomposed linked master | 0.07–0.55 % | all proven, 4 s – 12 min, 9–431 nodes | proven, 26–222 s |
 | McCormick, node-local bounds | 6–10 % | 19 of 25 proven; 700 → 22,000 nodes from 25 to 50 sites | — |
 | McCormick, static bounds | 6–10 % | 8 of 15 proven; best solution not optimal on 3 of the 6 unproven 40/50-site runs | — |
+| McCormick in SCIP 10.0.3, lazy Benders cuts | 3.4–6.4 % after SCIP's cuts | 24 of 25 proven; faster than the decomposed solver up to 35 sites, 5–20× slower at 40–50 | — |
+| decomposed linked master, dense 75 and 100 sites | 0.01–0.13 % | 75 sites: all three proven in 38–82 min; 100 sites: one of three proven in 2 h 50 min, the other two at 0.03–0.06 % after 4 h | — |
+| McCormick in SCIP, dense 75 and 100 sites (seed 1) | 3.8–5.1 % after SCIP's cuts | unproven: 427,000 nodes and 25 GB after 2.5 h at 75 sites (gap 1.8 %), 1.07 M nodes and gap 1.3 % after 4 h at 100 | — |
+| linked master in SCIP 10.0.3, lazy lifted cuts (seeds 1–3) | 0.07–0.41 % | all proven in 17–287 nodes; 3–19× slower than the decomposition at 50 sites (monolithic LP) | — |
+
+Outside the dense, strong-influence regime of the main instances (vacuous linking rows, 50–200 customers, weak or sparse influence) the McCormick gap closes and SCIP on the McCormick model is as fast as the decomposed solver or faster (Tables 4–7 of the paper).
 
 See `experiments/RESULTS.md` for every run and `paper/main.pdf` for the full account.
 
